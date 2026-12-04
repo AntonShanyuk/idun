@@ -24,13 +24,6 @@ CUDA.
 - **idun_realmlp**: RealMLP-TD (Holzmüller et al., NeurIPS 2024), as pytabkit builds it.
 - **JARF**: idun_gbm behind the directions a trained idun_tabm is most sensitive to (Rauniyar 2025).
 
-> In Norse mythology Idun (Old Norse *Iðunn*, usually glossed as "ever young" or "the rejuvenating one") keeps the
-> apples the gods eat to stay young; she is the wife of Bragi, the god of poetry. Snorri Sturluson's *Prose Edda*
-> (13th century) and the older skaldic poem *Haustlöng* tell how the giant Thjazi, in the shape of an eagle, forced
-> Loki to lure her out of Asgard and carried her off. Without her apples the gods grew old and grey, until Loki, in
-> Freyja's falcon shape, flew her back as a nut in his claws; the eagle chased them, and the gods set its feathers alight
-> at Asgard's walls. Her apples are often pictured as golden: gold for Metal, apples for Apple silicon.
-
 The estimators follow scikit-learn's conventions without depending on it. idun follows semantic versioning: within a
 major version a public name, its parameters and their defaults stay, and a model file loads in every later release.
 
@@ -141,6 +134,15 @@ models into the pickled predict function Numerai's model uploads run, with NumPy
 
 Contributions are welcome, measurements on hardware we have not tested most of all: see
 [CONTRIBUTING.md](CONTRIBUTING.md) for the tests, the device suites and the benchmarking rules.
+
+## The name
+
+> In Norse mythology Idun (Old Norse *Iðunn*, usually glossed as "ever young" or "the rejuvenating one") keeps the
+> apples the gods eat to stay young; she is the wife of Bragi, the god of poetry. Snorri Sturluson's *Prose Edda*
+> (13th century) and the older skaldic poem *Haustlöng* tell how the giant Thjazi, in the shape of an eagle, forced
+> Loki to lure her out of Asgard and carried her off. Without her apples the gods grew old and grey, until Loki, in
+> Freyja's falcon shape, flew her back as a nut in his claws; the eagle chased them, and the gods set its feathers alight
+> at Asgard's walls. Her apples are often pictured as golden: gold for Metal, apples for Apple silicon.
 
 ## Licence
 
