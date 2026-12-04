@@ -40,7 +40,7 @@ pip install idun-numerai              # Numerai's data, labels, scores and model
 |---|---|---|
 | Apple silicon (M1 or newer), macOS 15 or later | `"metal"`; the CPU | all three learners on a Mac: 600 trees 3.9× faster than LightGBM on the M4's CPUs, TabM 2.5× Torch's MPS backend |
 | Linux with an NVIDIA GPU of compute capability 7.5 or newer (a T4 and later) and NVRTC | `"cuda"`; the CPU | idun_gbm above all: 600 trees in 33.9 s on one T4, 22.7× LightGBM on the session's CPUs |
-| Linux with a Google TPU and JAX's TPU runtime | `"tpu"` for idun_tabm and idun_realmlp; the CPU | the networks on large tables: a TabM epoch 7.0× faster than on a T4, and seed bags of eight networks at once on a v5e-8 |
+| Linux with a Google TPU and JAX's TPU runtime | `"tpu"` for idun_tabm and idun_realmlp; the CPU | the networks on large tables, seed bags of eight networks at once on a v5e-8, and Kaggle's free TPU hours: a TabM epoch 7.0× faster than on a T4 |
 | Linux, Intel Macs | the CPU (`"cpu"` for idun_gbm, `"reference"` for the networks) | machines without a GPU or TPU; these backends are the references the devices are tested against, not fast paths |
 
 > [!NOTE]
@@ -89,12 +89,15 @@ RealMLP: 256-row batches, its default).
 | idun_realmlp, an epoch | — | 76.5 s | **56.7 s** on one chip, 1.35× faster than the T4 |
 | a seed bag of eight TabM networks, an epoch | — | — | **94.5 s** on a v5e-8, one network per chip, float32 products |
 
-**Where the TPU pays off:** the networks on large tables, most of all TabM with large batches. In the TPU's default
-for TabM, one bfloat16 pass (below), an epoch is 7.0× faster than idun's float32 on a T4, and 3.7× faster than the
-`tabm` package with Torch's fp16 autocast and `torch.compile` on the T4 (216 s); with float32 products it is 4.4×
-faster than the T4. Seed bags gain most: a v5e-8 trains eight networks at once, one per chip, a TabM network as fast
-as alone (RealMLP's 4 to 6 % slower). RealMLP's small 256-row steps gain less (1.35×). One fit uses one chip.
-TabM with 256-row batches on the TPU is not measured. idun_gbm has no TPU backend: its trees are fastest on a GPU.
+**Where the TPU pays off, and what it is compared with:** the Tesla T4 is the only GPU idun's networks have been
+timed on, and it is an entry-level card from 2018 (about 8 TFLOPS in float32). Against it, a TabM epoch on one v5e
+chip is 7.0× faster in the TPU's default, one bfloat16 pass (below), 4.4× with float32 products, and 3.7× faster
+than the `tabm` package with Torch's fp16 autocast and `torch.compile` on the T4 (216 s); RealMLP's small 256-row
+steps gain 1.35×. Current GPUs have several times the T4's throughput, and idun's CUDA kernels use float32 rather than
+tensor cores, so do not read this as the TPU against GPUs in general: faster GPUs are not measured yet. Seed bags
+gain most: a v5e-8 trains eight networks at once, one per chip, a TabM network as fast as alone (RealMLP's 4 to 6 %
+slower), and Kaggle gives TPU v5e-8 hours free. One fit uses one chip. TabM with 256-row batches on the TPU is not
+measured. idun_gbm has no TPU backend: its trees are fastest on a GPU.
 
 Against the libraries idun reimplements, on the same machines:
 

@@ -11,9 +11,10 @@ How to get the most out of Metal, CUDA and the TPU. Every item is something that
   ([600 trees](benchmarks.md#idun_gbm-600-trees)).
 - **The networks** gain most on large tables too. On the T4, idun_tabm's epoch took 0.78 of the `tabm` package's in
   float32 and idun_realmlp's 0.37 of pytabkit's; on an M4, idun_tabm took 0.40 of Torch's MPS backend.
-- **The TPU** is for the networks: on one v5e chip an idun_tabm epoch took 58.6 s (7.0× faster than a T4) and an
-  idun_realmlp epoch 56.7 s (1.35× faster), and a v5e-8 trains a seed bag of eight networks at once, one per chip
-  ([TPU](#tpu)). A fit uses one chip. idun_gbm has no TPU backend.
+- **The TPU** is for the networks: on one v5e chip an idun_tabm epoch took 58.6 s (7.0× faster than a T4, the only
+  GPU timed, an entry-level card; faster GPUs are not measured yet) and an idun_realmlp epoch 56.7 s (1.35× faster),
+  and a v5e-8 trains a seed bag of eight networks at once, one per chip ([TPU](#tpu)). A fit uses one chip. idun_gbm
+  has no TPU backend.
 - The CPU backends (`"cpu"` for idun_gbm, `"reference"` for the networks) are the references the GPUs are tested
   against, not fast paths: idun_gbm's CPU backend took over 100 times one T4's time on the same session.
 

@@ -166,7 +166,9 @@ epoch.
 | TPU v5e, one chip | **58.6 s** in one bfloat16 pass (the default; 7.0× faster than the T4's float32, 3.7× faster than Torch's fp16 on the T4); 70.0 s in three; 94.5 s with float32 products (4.4×) | — |
 
 idun_tabm has no half-precision path on CUDA: on a T4's tensor cores Torch's mixed precision is faster than idun's
-float32. On the TPU, the predictions of a fit with products in one bfloat16 pass correlated 0.930 with a
+float32. The T4 is the only GPU the networks have been timed on, an entry-level card from 2018; current GPUs have
+several times its float32 throughput and are not measured yet, so the TPU's ratios above are against the T4 alone.
+On the TPU, the predictions of a fit with products in one bfloat16 pass correlated 0.930 with a
 float32-product fit's (whole fits on an earlier window of the same data), where a second float32 fit with another seed
 correlated 0.902, so one pass is the TPU's default.
 
