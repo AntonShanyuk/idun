@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="338" viewBox="0 0 780 338" role="img" aria-labelledby="t d">
+<title id="t">One epoch per machine on 5.95 million rows</title><desc id="d">One epoch on 5.95 million rows, lower is better. idun_tabm: TPU v5e chip 58.6 s in one bfloat16 pass (7.0 times faster than a Tesla T4) and 94.5 s with float32 products (4.4 times faster); Tesla T4 412 s; Apple M4 553 s. idun_realmlp: TPU v5e chip 56.7 s (1.35 times faster); Tesla T4 76.5 s.</desc>
+<text x="16" y="26" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="17" font-weight="600" fill="#191919">One epoch on 5.95 million rows, lower is better</text>
+<text x="16" y="48" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#666666">TPU: one chip of a v5e-8, JAX 0.12.1 · T4 and M4: float32 · the papers' networks, 1,086 inputs</text>
+<line x1="236" y1="110.0" x2="236" y2="230.0" stroke="#c2c2c2" stroke-width="1"/>
+<line x1="236" y1="264.0" x2="236" y2="324.0" stroke="#c2c2c2" stroke-width="1"/>
+<text x="16" y="99" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#191919">idun_tabm, one epoch (4,096-row batches)</text>
+<text x="226" y="129.5" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" text-anchor="end" fill="#666666">TPU v5e chip, one bfloat16 pass</text>
+<path d="M236 115.0 H274.3869801084991 Q278.3869801084991 115.0 278.3869801084991 119.0 V131.0 Q278.3869801084991 135.0 274.3869801084991 135.0 H236 Z" fill="#257de0"/>
+<text x="286.3869801084991" y="129.5" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#191919">58.6 s · 7.0× faster than the T4</text>
+<text x="226" y="159.5" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" text-anchor="end" fill="#666666">TPU v5e chip, float32 products</text>
+<path d="M236 145.0 H300.3544303797468 Q304.3544303797468 145.0 304.3544303797468 149.0 V161.0 Q304.3544303797468 165.0 300.3544303797468 165.0 H236 Z" fill="#257de0"/>
+<text x="312.3544303797468" y="159.5" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#191919">94.5 s · 4.4× faster</text>
+<text x="226" y="189.5" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" text-anchor="end" fill="#666666">Tesla T4, CUDA</text>
+<path d="M236 175.0 H529.7215189873418 Q533.7215189873418 175.0 533.7215189873418 179.0 V191.0 Q533.7215189873418 195.0 529.7215189873418 195.0 H236 Z" fill="#8f8f8f"/>
+<text x="541.7215189873418" y="189.5" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#191919">412 s</text>
+<text x="226" y="219.5" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" text-anchor="end" fill="#666666">Apple M4, Metal</text>
+<path d="M236 205.0 H632.0 Q636.0 205.0 636.0 209.0 V221.0 Q636.0 225.0 632.0 225.0 H236 Z" fill="#8f8f8f"/>
+<text x="644.0" y="219.5" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#191919">553 s</text>
+<text x="16" y="253" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#191919">idun_realmlp, one epoch (256-row batches)</text>
+<text x="226" y="283.5" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" text-anchor="end" fill="#666666">TPU v5e chip, float32 products</text>
+<path d="M236 269.0 H273.0126582278481 Q277.0126582278481 269.0 277.0126582278481 273.0 V285.0 Q277.0126582278481 289.0 273.0126582278481 289.0 H236 Z" fill="#257de0"/>
+<text x="285.0126582278481" y="283.5" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#191919">56.7 s · 1.35× faster than the T4</text>
+<text x="226" y="313.5" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" text-anchor="end" fill="#666666">Tesla T4, CUDA</text>
+<path d="M236 299.0 H287.3345388788427 Q291.3345388788427 299.0 291.3345388788427 303.0 V315.0 Q291.3345388788427 319.0 287.3345388788427 319.0 H236 Z" fill="#8f8f8f"/>
+<text x="299.3345388788427" y="313.5" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" fill="#191919">76.5 s</text>
+</svg>

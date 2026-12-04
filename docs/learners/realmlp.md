@@ -40,6 +40,7 @@ snapshots during training, categorical embeddings over level codes and validatio
 |---|---|---|
 | `"metal"` | Apple silicon, macOS 15 or later | the estimators' default |
 | `"cuda"` | NVIDIA GPUs, `nvidia-cuda-nvrtc` | the same kernels, compiled at run time |
+| `"tpu"` | Google TPUs, `pip install "idun[tpu]"` | the reference network in JAX, float32, gradients by JAX; a fit's inputs held on the chip |
 | `"reference"` | anywhere | float64 NumPy; slow, for checks and small tables |
 
 On the GPU backends the hidden widths are multiples of 64, and a network has at most 8 classes and 8 embedding values
@@ -82,7 +83,7 @@ RealMLP-TD classifier.
 
 | parameter | default | what it does |
 |---|---|---|
-| `n_seeds` | `1` | a seed bag: one network per seed, predicting their mean |
+| `n_seeds` | `1` | a seed bag: one network per seed, predicting their mean (on a TPU, one network a chip) |
 | `backend` | `"metal"` | `"metal"`, `"cuda"` or `"reference"` |
 | `categorical` | `()` | the categorical columns, by name or position |
 | `max_one_hot_cat_size` | `-1` | a categorical column of at least this many levels (counting a missing level, as pytabkit) is embedded instead of one-hot encoded; `-1` one-hot encodes every column (pytabkit's RealMLP-TD uses 9) |

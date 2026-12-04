@@ -1,7 +1,7 @@
 # Performance guide
 
-How to get the most out of Metal and CUDA. Every item is something that was measured; the numbers are on the
-[Benchmarks](benchmarks.md) page, from one machine of each kind.
+How to get the most out of Metal, CUDA and the TPU. Every item is something that was measured; the numbers are on the
+[Benchmarks](benchmarks.md) page, from one machine of each kind, and the TPU's below, from one chip of a TPU v5e-8.
 
 ## Choosing the backend
 
@@ -11,6 +11,9 @@ How to get the most out of Metal and CUDA. Every item is something that was meas
   ([600 trees](benchmarks.md#idun_gbm-600-trees)).
 - **The networks** gain most on large tables too. On the T4, idun_tabm's epoch took 0.78 of the `tabm` package's in
   float32 and idun_realmlp's 0.37 of pytabkit's; on an M4, idun_tabm took 0.40 of Torch's MPS backend.
+- **The TPU** is for the networks: on one v5e chip an idun_tabm epoch took 58.6 s (7.0× faster than a T4) and an
+  idun_realmlp epoch 56.7 s (1.35× faster), and a v5e-8 trains a seed bag of eight networks at once, one per chip
+  ([TPU](#tpu)). A fit uses one chip. idun_gbm has no TPU backend.
 - The CPU backends (`"cpu"` for idun_gbm, `"reference"` for the networks) are the references the GPUs are tested
   against, not fast paths: idun_gbm's CPU backend took over 100 times one T4's time on the same session.
 
@@ -71,3 +74,20 @@ How to get the most out of Metal and CUDA. Every item is something that was meas
   imported, unless `NUMBA_NUM_THREADS` is set; set it yourself if numba is imported before idun.
 - **Drivers.** idun loads binaries built for the device, so any driver of NVRTC's CUDA major version runs them
   ([Getting started](getting-started.md#cuda)).
+
+## TPU
+
+- **One bfloat16 pass for TabM.** idun_tabm's matrix products run in one bfloat16 pass of the TPU's matrix units by
+  default (`idun.tabm.tpu.PRECISION = "default"`): a 6-million-row epoch at 4,096-row batches took 58.6 s on one v5e
+  chip, against 70.0 s at `"high"` (three passes) and 94.5 s at `"highest"` (float32 products), and 412 s on a T4;
+  its predictions correlated 0.930 with a float32-product fit's, where another seed's float32 fit correlated 0.902.
+  One pass rounds each product's inputs to bfloat16; the rest of the network stays float32. idun_realmlp keeps
+  `"highest"`: one pass saved it 5 % (56.7 s an epoch; 76.5 s on a T4).
+- **Seed bags: one network per chip.** A bag of eight TabM networks on a v5e-8 ran each network's epoch in the time
+  of one network alone (94.5 s at `"highest"`); RealMLP's took 58.8 to 59.9 s against 56.7 s alone. One fit uses one
+  chip.
+- **The inputs stay on the chip.** A fit's table goes to the chip once; each step sends only its rows' indices,
+  labels and draws, and runs of steps go up as one program call. Against batches sent from the host this took
+  TabM's epoch from 120.0 s to 94.5 s and RealMLP's from 165.3 s to 56.7 s (float32 products).
+- **The first epoch is longer.** It took 2 to 10 s more than the later ones: XLA compiles the network's programs in
+  it. Time later epochs.

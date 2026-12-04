@@ -30,6 +30,7 @@ from idun.dataset import Column
 from idun.nn.inputs import MatrixData
 from idun.nn.table import TableEncoder
 from idun.nn.training import FitReport, Validation, checked_weights
+from idun.tpu.runtime import over_chips
 
 MODEL_FORMAT = "idun-model"
 MODEL_FORMAT_VERSION = 1
@@ -107,8 +108,13 @@ class NetEstimator(Estimator):
         if eval_set is not None:
             rows = self.encoder_.transform(eval_set[0])
             valid = Validation(MatrixData(rows, eval_set[1], n_classes), slice(0, rows.shape[0]))
-        self.models_ = [self._train(self.network_params(self.seed + i, n_classes), data, valid, weight)
-                        for i in range(self.n_seeds)]  # fmt: skip
+
+        def one(i: int) -> Any:
+            return self._train(self.network_params(self.seed + i, n_classes), data, valid, weight)
+
+        # On a TPU a bag's networks train side by side, one a chip; elsewhere one after another.
+        seeds = range(self.n_seeds)
+        self.models_ = over_chips(seeds, one) if self.backend == "tpu" else [one(i) for i in seeds]
         self.n_features_in_ = len(self.encoder_.columns_)
         self.feature_names_in_ = np.array(self.encoder_.columns_, dtype=object)
 

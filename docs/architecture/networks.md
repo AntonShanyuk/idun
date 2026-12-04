@@ -39,8 +39,25 @@ packed panel GPU-visible through the same zero-copy mapping idun_gbm uses: no da
     Metal kernels match it within a stated float32 tolerance. Unlike idun_gbm's parity-checked paths, the network
     kernels may divide and use transcendentals (exp, log, cos), and on CUDA the GEMM accumulates with fused
     multiply-adds (`fmaf`: one rounding a step, the same order every run);
+  - on a TPU (`idun.tabm.tpu`, `idun.realmlp.tpu`) the network is the reference's in JAX, float32, its gradients by
+    JAX's differentiation: the order of every sum is the compiled program's, the same run to run with one JAX and
+    libtpu; matrix products run at `PRECISION` (TabM `"default"`, one bfloat16 pass; RealMLP `"highest"`, float32
+    products; the reference's tolerances are the tests' at `"highest"`) and `exp`, `log`, `tanh`, `cos` and the rest
+    at `ACCURACY` (`"highest"`: XLA's most accurate implementation of each function; there the sigmoid is
+    `exp(min(v, 0)) · exp(−log1p(exp(−|v|)))`, as XLA's logistic is up to 91 ulps off on a TPU v5e); TabM's
+    prediction tail (softmax, members' mean, expected value) is a program apart from the network's, as compiled into
+    one with it the predictions parted from the reference by up to 6e-5 on a TPU v5e (2e-7 apart); on a TPU, the
+    predictions of a network with several target heads and HL-Gauss's expected centre are held to 1e-4 (relative;
+    HL-Gauss's absolute), as they part from the reference by up to 3.8e-5 and 5.9e-5 there with their logits within
+    2e-7 (on JAX's CPU device, and for every other result, the reference's tolerances stand); inference runs on blocks of one shape, so a row's prediction does not depend on how the rows are chunked;
+    a fit's inputs are held on the chip (`idun.nn.resident`: the named factors' inputs, the codes row-major, and
+    tables of each code's and country flag's input value made by the network's own host encoding, so a batch
+    gathered there is the host's bits), each step sends its rows, labels and draws, and runs of up to `STEPS_PER_CALL`
+    steps go up as one program call whose trip count is traced (one program for every run of one batch size); an
+    optimization barrier between the gather and the network keeps the network's program that of host batches (a
+    TabM fit with a loss of the caller's or with sequences takes host batches);
   - not promised: identical bits across Apple GPU generations (a few identical training steps give different weights
-    on an M4 and an M1, each identical run to run), or with any Torch run.
+    on an M4 and an M1, each identical run to run), across JAX or libtpu versions, or with any Torch run.
 
 ## 4. Why TabM fits this hardware
 

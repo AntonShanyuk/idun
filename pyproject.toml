@@ -25,6 +25,8 @@ dev = [
     "pandas>=3.1,<4",
     "pyarrow>=25,<27",
     "numerai-tools>=0.7.2,<0.8",
+    # JAX on the CPU: the TPU backend's code runs on JAX's CPU device in the tests (IDUN_TPU_PLATFORM=cpu).
+    "jax>=0.12.1,<0.13",
 ]
 # NVRTC, NVIDIA's runtime compiler, for `make cuda-compile`: the CUDA kernel sources are compiled on Linux without a
 # GPU. Not a dependency of the packages: the CUDA backend takes the NVRTC it finds on the machine.
@@ -90,12 +92,16 @@ ban-relative-imports = "all"
 "pandas".msg = "pandas is an accepted input, not a dependency: keep it out of idun's code."
 "numba.njit".msg = "Use idun._jit.njit: it pins fastmath off and caching on (docs/architecture/determinism.md)."
 "numba.jit".msg = "Use idun._jit.njit: it pins fastmath off and caching on (docs/architecture/determinism.md)."
+"jax".msg = "JAX is the TPU backend's only: import it in idun.tpu and the learners' tpu modules, lazily."
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S603", "S607", "D", "ARG", "FBT", "PLR0912", "PLR0915", "N802", "N806"]
 "tests/numerai/test_score.py" = ["TID251"]  # numerai-tools (pandas) is the reference of the port's NumPy scores
 "tests/numerai/test_upload.py" = ["TID251"]  # Numerai hands the upload pandas DataFrames
 "packages/idun/src/idun/_jit.py" = ["TID251"]
+"packages/idun/src/idun/tpu/**" = ["TID251"]
+"packages/idun/src/idun/*/tpu.py" = ["TID251"]
+"tests/unit/tpu/**" = ["TID251"]
 "benchmarks/**" = ["TID251", "T20", "S603"]  # the benchmark: outside libraries, a CLI
 "examples/**" = ["T20"]
 
@@ -140,20 +146,20 @@ forbidden_modules = ["idun_numerai"]
 [[tool.importlinter.contracts]]
 name = "Device runtimes do not depend on model code"
 type = "forbidden"
-source_modules = ["idun.metal", "idun.cuda", "idun.device"]
+source_modules = ["idun.metal", "idun.cuda", "idun.tpu", "idun.device"]
 forbidden_modules = ["idun.gbm", "idun.nn", "idun.tabm", "idun.realmlp"]
 
 [[tool.importlinter.contracts]]
 name = "Leaf modules import nothing from idun"
 type = "forbidden"
 source_modules = ["idun.errors", "idun._jit"]
-forbidden_modules = ["idun.gbm", "idun.nn", "idun.tabm", "idun.realmlp", "idun.metal", "idun.cuda", "idun.device", "idun.data"]
+forbidden_modules = ["idun.gbm", "idun.nn", "idun.tabm", "idun.realmlp", "idun.metal", "idun.cuda", "idun.tpu", "idun.device", "idun.data"]
 
 [[tool.importlinter.contracts]]
 name = "The shared RNG depends on nothing but the JIT helper"
 type = "forbidden"
 source_modules = ["idun.rng"]
-forbidden_modules = ["idun.gbm", "idun.nn", "idun.tabm", "idun.realmlp", "idun.metal", "idun.cuda", "idun.device", "idun.data"]
+forbidden_modules = ["idun.gbm", "idun.nn", "idun.tabm", "idun.realmlp", "idun.metal", "idun.cuda", "idun.tpu", "idun.device", "idun.data"]
 
 [[tool.importlinter.contracts]]
 name = "The three learners are independent of each other (idun_gbm, idun_tabm, idun_realmlp)"
@@ -176,12 +182,12 @@ forbidden_modules = ["idun.nn"]
 name = "The data layer does not depend on models or devices"
 type = "forbidden"
 source_modules = ["idun.data"]
-forbidden_modules = ["idun.gbm", "idun.nn", "idun.tabm", "idun.realmlp", "idun.metal", "idun.cuda", "idun.device"]
+forbidden_modules = ["idun.gbm", "idun.nn", "idun.tabm", "idun.realmlp", "idun.metal", "idun.cuda", "idun.tpu", "idun.device"]
 
 [[tool.importlinter.contracts]]
 name = "JARF composes idun_gbm and idun_tabm; nothing below it imports it"
 type = "forbidden"
-source_modules = ["idun.gbm", "idun.nn", "idun.tabm", "idun.realmlp", "idun.metal", "idun.cuda", "idun.device", "idun.data", "idun.dataset"]
+source_modules = ["idun.gbm", "idun.nn", "idun.tabm", "idun.realmlp", "idun.metal", "idun.cuda", "idun.tpu", "idun.device", "idun.data", "idun.dataset"]
 forbidden_modules = ["idun.jarf"]
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -194,13 +200,19 @@ pythonpath = ["."]
 addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
 xfail_strict = true
 # Every warning is an error, except idun.errors.MultiTargetQualityWarning on the experimental fits, matched by its
-# message so that pytest does not import idun before coverage starts.
-filterwarnings = ["error", "ignore:train_(multi|tabm|realmlp) (fits|trains) :UserWarning"]
+# message so that pytest does not import idun before coverage starts, and the TPU runtime's start-up notice on hosts
+# without transparent hugepages (a host setting about start-up time, not a result).
+filterwarnings = [
+    "error",
+    "ignore:train_(multi|tabm|realmlp) (fits|trains) :UserWarning",
+    "ignore:.*Transparent hugepages are not enabled:UserWarning",
+]
 timeout = 300
 markers = [
     "metal: needs the Apple GPU; fails (never skips) when Metal is unavailable. Deselect with -m 'not metal'.",
     "cuda: needs an NVIDIA GPU, its driver and NVRTC; fails (never skips) without them. The Makefile deselects it.",
     "nvrtc: needs NVRTC, the CUDA runtime compiler, and no GPU; fails (never skips) without it. The Makefile deselects it.",
+    "tpu: needs a TPU and jax[tpu]; fails (never skips) without them. The Makefile deselects it (make check-tpu runs it).",
 ]
 
 [tool.coverage.run]

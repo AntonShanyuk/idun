@@ -4,8 +4,8 @@ Two kinds of measurement, both with the reference implementations' rows beside i
 
 - [Accuracy and fit time on public tables](#accuracy-and-fit-time-on-public-tables): five OpenML tasks on an M1,
   against LightGBM, XGBoost, scikit-learn, the `tabm` package and pytabkit. The script is in the repository; rerun it.
-- [Speed on a large table](#speed-on-a-large-table): millions of rows on an M1, an M4 and a pair of Tesla T4s,
-  speed only.
+- [Speed on a large table](#speed-on-a-large-table): millions of rows on an M1, an M4, a pair of Tesla T4s and a
+  TPU v5e-8, speed only.
 
 Every figure is a measurement, made with the version of the day; where a later change touched a kernel, the parity
 tests and an A/B timing were rerun ([the optimisation ladders](#optimisation-ladders)). The [gaps](testing.md#the-gaps)
@@ -120,9 +120,12 @@ and one categorical column), the networks its 1,086 dense inputs. Only speed is 
 | M4 | Apple M4 MacBook Air: fanless, 10-core GPU, 24 GB |
 | M1 | Apple M1 MacBook Air: 7-core GPU, 8 GB |
 | T4 | a Kaggle session: two NVIDIA Tesla T4 (Turing, compute capability 7.5), 4 vCPUs (Xeon, 2.0 GHz), 33.7 GB |
+| TPU | a Kaggle session: a TPU v5e-8 (eight v5e chips), its host's 224 CPU threads, 406 GB; JAX 0.12.1, libtpu 0.0.53.2 |
 
 Whole fits (the backend made, the trees grown, the backend closed) and whole epochs, the median of three, on a quiet
-machine with five-minute cool-downs on the M4; the reference rows ran in the same session unless noted.
+machine with five-minute cool-downs on the M4; the reference rows ran in the same session unless noted. On the TPU an
+epoch is the second of a two-epoch fit on one chip (the first also compiles the network's programs, 2 to 10 s more),
+and two sessions a day apart gave the same epochs within 0.1 s.
 
 ### idun_gbm: 600 trees
 
@@ -135,6 +138,7 @@ gradients and the same sampling.
 | T4, CUDA | **33.9 s** on one T4 | 769.1 s on the session's 4 CPUs (22.7×); 342.9 s with its OpenCL build on one T4 |
 | M4, Metal | **48.0 s** | 186.5 s on the M4's 10 CPU cores (3.9×; measured on the machine, not in the same session) |
 | M1, Metal | about 174 s | — |
+| TPU v5e-8 host | no TPU backend: idun_gbm's CPU backend took 525.1 s on the host's 224 threads | — |
 
 - Prediction of the 894,383 rows: 1.17 s on one T4, against LightGBM's 21.8 s on the session's CPUs and 19.9 s with
   OpenCL.
@@ -159,8 +163,15 @@ epoch.
 | T4, CUDA | **411.6 s** | 527.7 s in float32; 216.3 s with fp16 autocast and `torch.compile` |
 | M4, Metal | **553.0 s** (495.5 s on a cool machine) | 1,386.2 s on Torch's MPS device (2.51×) |
 | M1, Metal | about 890 s with `micro_batch=1024` (from a whole fit's time) | — |
+| TPU v5e, one chip | **58.6 s** in one bfloat16 pass (the default; 7.0× faster than the T4's float32, 3.7× faster than Torch's fp16 on the T4); 70.0 s in three; 94.5 s with float32 products (4.4×) | — |
 
-idun_tabm has no half-precision path: on a T4's tensor cores Torch's mixed precision is faster than idun's float32.
+idun_tabm has no half-precision path on CUDA: on a T4's tensor cores Torch's mixed precision is faster than idun's
+float32. On the TPU, the predictions of a fit with products in one bfloat16 pass correlated 0.930 with a
+float32-product fit's (whole fits on an earlier window of the same data), where a second float32 fit with another seed
+correlated 0.902, so one pass is the TPU's default.
+
+A seed bag on the TPU v5e-8 trains one network a chip: eight TabM networks took 94.4 to 94.5 s an epoch each, side by
+side, with float32 products: the time of one network alone.
 
 ### idun_realmlp: one epoch
 
@@ -170,10 +181,12 @@ RealMLP-TD's network (3 blocks of 256), 256-row batches: 23,236 steps an epoch.
 |---|---|---|
 | T4, CUDA | **76.5 s** | 205.4 s (2.7×) |
 | M1, Metal | about 87 s (from a whole fit's time) | — |
+| TPU v5e, one chip | **56.7 s** with float32 products, the default (1.35× faster than the T4); 53.9 s in one bfloat16 pass | — |
 
 On the M4 a step takes about 1.9 ms in bursts (indicative, not a whole epoch). Four seeds side by side on the M4
 (`train_realmlp_seeds`, a 2.6-million-row window): 394.9 s with two networks in flight against 457.8 s one after
-another (1.16×): its 256-row steps already keep the GPU busy.
+another (1.16×): its 256-row steps already keep the GPU busy. On the TPU v5e-8, eight RealMLP networks side by side
+took 58.8 to 59.9 s an epoch each, one a chip, against 56.7 s for one alone.
 
 ## Optimisation ladders
 
@@ -188,6 +201,8 @@ for the networks) and the timing improved.
 | idun_tabm, CUDA (T4, an epoch from the step time) | 623.1 s with 64 × 64 GEMM tiles | bf16 storage tried and dropped (706.1 s, slower); 128 × 128 tiles with fused multiply-adds | 401.7 s |
 | idun_realmlp, Metal (M1, a 256-row step) | 10.15 ms | the periodic embedding compiled with constants (9.40 ms), batches gathered and preprocessed on the GPU (9.24), pipelined steps (5.60), codes laid out row-major once a fit | 3.79 ms |
 | idun_realmlp, CUDA (T4) | | the first port already took 0.41 of pytabkit's time an epoch; no step was needed | |
+| idun_tabm, TPU (v5e chip, an epoch, float32 products) | 120.0 s, batches sent from the host | the table held on the chip, each step sending its rows' indices, runs of steps in one program call | 94.5 s |
+| idun_realmlp, TPU (v5e chip, an epoch, float32 products) | 165.3 s, batches sent from the host | the same | 56.7 s |
 
 Tried and not kept: bf16 storage on CUDA (above); batched kernels for RealMLP seed bags (1.07× at four seeds on the
 M4, not worth their complexity); one AdamW dispatch for all of RealMLP's arrays (AdamW is already bandwidth-bound).

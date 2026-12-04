@@ -15,6 +15,7 @@ from idun.realmlp import metal as realmlp_metal
 from idun.realmlp import reference as ref
 from idun.realmlp import train as rt
 from idun.realmlp.params import RealMLPParams
+from idun.tpu import runtime as tpu_runtime
 from idun_numerai.inputs import classes as numerai_classes
 
 SMALL = RealMLPParams(
@@ -22,7 +23,18 @@ SMALL = RealMLPParams(
 )
 TINY = RealMLPParams(n_classes=5, blocks=1, hidden=8, frequencies=2, embed=2, batch_size=64, epochs=1, init_rows=50)
 OWN = dataclasses.replace(SMALL, own_last_block=True)
-GPU = [pytest.param("metal", marks=pytest.mark.metal), pytest.param("cuda", marks=pytest.mark.cuda)]  # each, marked
+GPU = [
+    pytest.param("metal", marks=pytest.mark.metal),
+    pytest.param("cuda", marks=pytest.mark.cuda),
+    pytest.param("tpu", id="tpu-on-jax-cpu"),
+    pytest.param("tpu", marks=pytest.mark.tpu),
+]  # each, marked
+
+
+@pytest.fixture(autouse=True)
+def tpu_platform(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The TPU backend's platform: JAX's CPU device, or a TPU for the tests marked ``tpu``."""
+    monkeypatch.setenv(tpu_runtime.PLATFORM_ENV, "tpu" if request.node.get_closest_marker("tpu") else "cpu")
 
 
 def target_file(data: PackedDataset, path: Path, shift: float = 0.0) -> np.memmap:

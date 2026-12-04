@@ -21,7 +21,8 @@
    `nvrtc` marker (the compiler alone, no GPU) work the same way; the Makefile's `test` and `coverage` deselect both
    by name, and they run in `make check-cuda` and `make cuda-compile`.
 4. **Warnings are errors** (`filterwarnings = error`), including numba performance warnings (a `parallel=True` loop that
-   did not parallelize).
+   did not parallelize). The one host notice let through is the TPU runtime's start-up warning on hosts without
+   transparent hugepages.
 5. **xfail is strict.** An unexpected pass fails the run, so stale markers get removed.
 6. **Determinism.** Seeds are explicit. Hypothesis runs derandomized with no example database by default
    (`HYPOTHESIS_PROFILE=thorough` for deep searches).

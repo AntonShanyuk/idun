@@ -8,7 +8,8 @@ the init rows from ``PCG64(SeedSequence([seed, INIT_ROWS_SALT]))``, the epoch or
 the weights from `idun.realmlp.reference.init`, the dropout masks from the absolute row and the step. pytabkit fits its
 preprocessing on a subsample of ``floor(2^28 / (62F + 1))`` rows (43,289 for F = 100), the default (``init_rows`` 0,
 `pytabkit_init_rows`); drawing them directly from the training rows is the same distribution. On Metal each batch is
-built on the GPU from the wrapped cache (`MetalRealMLP.bind`), on CUDA from the uploaded one (`CudaRealMLP`); the
+built on the GPU from the wrapped cache (`MetalRealMLP.bind`), on CUDA from the uploaded one (`CudaRealMLP`), on a
+TPU from the fit's preprocessed inputs held on the chip (`TpuRealMLP.bind`, `idun.nn.resident`: the host's bits); the
 reference backend gathers the next batch on a worker thread.
 
 Labels: a packed dataset's come as a compact ``(n_rows, 1)`` uint8 class array (``classes``), or for the ``"mse"``
@@ -24,6 +25,7 @@ import warnings
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, Self
 
@@ -33,7 +35,7 @@ from numpy.typing import NDArray
 from idun.data import PackedDataset
 from idun.errors import MultiTargetQualityWarning
 from idun.metal import runtime
-from idun.nn import inputs
+from idun.nn import inputs, resident
 from idun.nn.inputs import Data
 from idun.nn.training import FitReport, Validation, checked_weights, epoch_order, score, softmax
 from idun.realmlp import reference as ref
@@ -41,12 +43,15 @@ from idun.realmlp.cuda import CudaRealMLP
 from idun.realmlp.device import DeviceRealMLP
 from idun.realmlp.metal import MetalRealMLP, check_classes, check_own, codes_stride, shared_codes
 from idun.realmlp.params import RealMLPParams
+from idun.realmlp.tpu import TpuRealMLP
+from idun.tpu.runtime import over_chips
 
 INIT_ROWS_SALT = 11
 PYTABKIT_INIT_BUDGET = 1 << 28  # pytabkit's 1 GB preprocessing budget at 4 bytes a value (`pytabkit_init_rows`)
 CHECK_ROWS = 1 << 20  # training rows per chunk when the classes are checked (no K-wide copy of every training row)
-BACKENDS = ("metal", "cuda", "reference")
+BACKENDS = ("metal", "cuda", "tpu", "reference")
 GPU_BACKENDS = ("metal", "cuda")  # the networks that build their batches on the GPU from the bound cache
+CODE_BACKENDS = (*GPU_BACKENDS, "tpu")  # the networks that read a row-major copy of the codes (`shared_codes`)
 FORMAT = "idun-realmlp"
 FORMAT_VERSION = 2  # 2 adds "multi_target"; a version-1 file is a single-target model
 CATEGORY_VERSION = 3  # a model with categorical embeddings: meta "categories", the table after the other arrays
@@ -146,7 +151,7 @@ def predict_chunk(params: RealMLPParams, n_targets: int | None) -> int:
 
 def make_backend(name: str, params: RealMLPParams, n_inputs: int, max_batch: int, n_targets: int | None = None,
                  categories: Sequence[int] = ()) -> Backend:  # fmt: skip
-    """Construct the backend called ``name`` (``"metal"``, ``"cuda"``, ``"reference"``) for ``n_targets`` (None: 1).
+    """Construct the backend ``name`` (``"metal"``, ``"cuda"``, ``"tpu"``, ``"reference"``) for ``n_targets`` (None: 1).
 
     ``categories``: the levels of the categorical inputs, the last of the ``n_inputs`` (the reference reads them from
     the weights it is given).
@@ -155,6 +160,8 @@ def make_backend(name: str, params: RealMLPParams, n_inputs: int, max_batch: int
         return MetalRealMLP(params, n_inputs, max_batch, n_targets, categories)
     if name == "cuda":
         return CudaRealMLP(params, n_inputs, max_batch, n_targets, categories)
+    if name == "tpu":
+        return TpuRealMLP(params, n_inputs, max_batch, n_targets, tuple(categories))
     if name == "reference":
         return ReferenceRealMLP(params, n_targets)
     raise ValueError(f"unknown backend {name!r}; the backends are {BACKENDS}")
@@ -380,6 +387,55 @@ def _snapshot_hook(net: Backend, marks: dict[int, float], on_snapshot: Callable[
 Weigh = Callable[[NDArray[np.int64]], NDArray[np.float32] | None]  # a batch's row weights, or None (unweighted)
 
 
+def _encoding(params: RealMLPParams, pre: ref.Preprocess) -> resident.Encoding:
+    """Return the model's preprocessing as an encoding of raw inputs (`idun.nn.resident`), column by column.
+
+    `model_inputs`' float64 arithmetic on each numeric input, the categorical inputs' codes as they are, so the inputs
+    held on a chip are the host's bits.
+    """
+    numeric = len(pre.median)
+
+    def encode(values: NDArray[np.float32], first: int) -> NDArray[np.float32]:
+        out = values.astype(np.float64)
+        stop = min(numeric, first + values.shape[1])
+        if first < stop:
+            part = ref.Preprocess(pre.median[first:stop], pre.factor[first:stop])
+            out[:, : stop - first] = ref.preprocess(params, part, out[:, : stop - first])
+        return out.astype(np.float32)
+
+    return encode
+
+
+def _held_epochs(net: Backend, data: Data, model: "RealMLPModel", codes: NDArray[np.uint8] | None,
+                 steps: tuple[int, dict[int, float]], snapshot: Callable[[int], None],
+                 labels_of: Callable[[NDArray[np.int64]], NDArray[Any]],
+                 weigh: Weigh) -> Callable[[NDArray[np.int64], int], list[float]] | None:  # fmt: skip
+    """Hold a TPU network's inputs on its chip and return its epochs' runner (`_held_epoch`); None on the others.
+
+    ``steps``: the fit's steps in all and its snapshots' marks.
+    """
+    if not isinstance(net, TpuRealMLP):
+        return None
+    net.bind(resident.host_inputs(data, _encoding(model.params, model.preprocess), codes))
+    total, marks = steps
+    return partial(_held_epoch, net, total=total, batch=model.params.batch_size, marks=marks, snapshot=snapshot,
+                   labels_of=labels_of, weigh=weigh)  # fmt: skip
+
+
+def _held_epoch(net: TpuRealMLP, order: NDArray[np.int64], first: int, total: int, batch: int,
+                marks: dict[int, float], snapshot: Callable[[int], None],
+                labels_of: Callable[[NDArray[np.int64]], NDArray[Any]], weigh: Weigh) -> list[float]:  # fmt: skip
+    """Run one epoch's steps on the chip's held inputs (global steps ``first`` ..); a snapshot ends a run of them."""
+    per_epoch, losses, start = len(order) // batch, [], 0
+    for stop in sorted({m - first for m in marks if first < m < first + per_epoch} | {per_epoch}):
+        parts = [order[i * batch : (i + 1) * batch] for i in range(start, stop)]
+        losses += net.train_rows([(part, first + i, (first + i) / total, labels_of(part), weigh(part))
+                                  for i, part in enumerate(parts, start)])  # fmt: skip
+        snapshot(first + stop)
+        start = stop
+    return losses
+
+
 def _device_epoch(net: DeviceRealMLP, order: NDArray[np.int64], first: int, total: int, batch: int,
                  marks: dict[int, float], snapshot: Callable[[int], None], weigh: Weigh) -> list[float]:  # fmt: skip
     """Run one epoch's pipelined steps (global steps ``first`` ..); a snapshot ends a run of them (the same bits)."""
@@ -435,7 +491,7 @@ def train_realmlp(
     """Train RealMLP on the contiguous training rows ``rows``; ``on_epoch(epoch, loss, seconds)`` reports.
 
     ``codes``: `idun.realmlp.metal.shared_codes` of ``data``, which a GPU backend places instead of making its own
-    row-major copy (`train_realmlp_seeds` shares one between seeds); the bits are the same. The GPU backends only.
+    row-major copy (`train_realmlp_seeds` shares one between seeds); the bits are the same. The GPU and TPU backends.
 
     ``classes``: a packed dataset's labels, a compact ``(n_rows, 1)`` uint8 class array (row r's class at
     ``[r, 0]``); the Metal backend wraps it without a copy, so it must be page-aligned with contiguous rows
@@ -517,7 +573,8 @@ def train_realmlp(
             model.report.seconds = time.perf_counter() - begin
             return model
         keeper = None if valid is None else _Keeper(net, model, valid, params.batch_size, patience)
-        _host_fit(net, model, gather, (lo, n, per_epoch, total), snapshot, on_epoch, keeper, weigh)
+        held = _held_epochs(net, data, model, codes, (total, marks), snapshot, labels_of, weigh)
+        _host_fit(net, model, gather, (lo, n, per_epoch, total), snapshot, on_epoch, keeper, weigh, held)
         model.report.seconds = time.perf_counter() - begin
         return model
     finally:
@@ -533,15 +590,23 @@ def _host_fit(
     on_epoch: Callable[[int, float, float], None] | None,
     keeper: "_Keeper | None",
     weigh: Weigh,
+    held: Callable[[NDArray[np.int64], int], list[float]] | None = None,
 ) -> None:
-    """Train every epoch on host batches (``plan``: the first row, the rows, the steps an epoch, the steps in all)."""
+    """Train every epoch (``plan``: the first row, the rows, the steps an epoch, the steps in all).
+
+    On host batches, or with ``held`` (an epoch's order and first step to its losses) on inputs held on a chip.
+    """
     params = model.params
     lo, n, per_epoch, total = plan
     with ThreadPoolExecutor(max_workers=1) as pool:
         for epoch in range(params.epochs):
             epoch_begin = time.perf_counter()
-            losses = _host_epoch(net, pool, gather, lo + epoch_order(params.seed, epoch, n), epoch * per_epoch,
-                                 total, params.batch_size, snapshot, weigh)  # fmt: skip
+            order = lo + epoch_order(params.seed, epoch, n)
+            if held is not None:
+                losses = held(order, epoch * per_epoch)
+            else:
+                losses = _host_epoch(net, pool, gather, order, epoch * per_epoch, total, params.batch_size, snapshot,
+                                     weigh)  # fmt: skip
             _end_epoch(model.report, epoch, losses, epoch_begin, on_epoch)
             if keeper is not None and keeper.after(epoch):
                 break  # no better epoch for `patience` epochs: the best one's weights
@@ -646,27 +711,31 @@ def train_realmlp_seeds(
     on an Apple M4 four seeds took 1.16x less time with two networks in flight, 1.13x with three. Each network
     references about 4.2 GB on the GPU at v6, so ``workers`` None takes `SEED_WORKERS`, or fewer when the GPU's working
     set cannot hold them (`runtime.side_by_side`: one on an 8 GB M1, where two networks ran 16x slower than one); a
-    larger explicit ``workers`` raises ``ValueError``. ``workers`` > 1 needs ``backend="metal"``. A bag predicts the
+    larger explicit ``workers`` raises ``ValueError``. With ``backend="tpu"`` the networks train side by side on the
+    chips (`idun.tpu.runtime.over_chips`; ``workers`` None: one a chip). ``workers`` > 1 needs ``backend="metal"`` or
+    ``"tpu"``. A bag predicts the
     mean of its networks' predictions (`predict_mean`). ``codes``: a `shared_codes` copy to use (for example one the
     caller also predicts with); None makes one for
-    a GPU backend. ``classes`` or ``targets``: the labels, as for `train_realmlp`.
+    a GPU or TPU backend. ``classes`` or ``targets``: the labels, as for `train_realmlp`.
     """
     if not seeds or len(set(seeds)) != len(seeds):
         raise ValueError(f"seeds must be distinct and at least one, got {list(seeds)}")
-    if workers is not None and (workers < 1 or (workers > 1 and backend != "metal")):
-        raise ValueError(f"workers must be 1, or > 1 with backend 'metal'; got {workers} with {backend!r}")
+    if workers is not None and (workers < 1 or (workers > 1 and backend not in ("metal", "tpu"))):
+        raise ValueError(f"workers must be 1, or > 1 with backend 'metal' or 'tpu'; got {workers} with {backend!r}")
     _check_codes(codes, backend)
-    if backend == "metal":
-        labels = sum(np.asarray(a).nbytes for a in (classes, targets) if a is not None)
-        workers = runtime.workers_side_by_side(workers, SEED_WORKERS, network_bytes(data, labels))
-    workers = 1 if workers is None else workers
-    if codes is None and backend in GPU_BACKENDS:
+    if codes is None and backend in CODE_BACKENDS:
         codes = shared_codes(data)
 
     def fit(seed: int) -> RealMLPModel:
         return train_realmlp(dataclasses.replace(params, seed=seed), data, rows=rows, backend=backend,
                              classes=classes, codes=codes, targets=targets)  # fmt: skip
 
+    if backend == "tpu":
+        return over_chips(seeds, fit, workers)  # workers None: one a chip
+    if backend == "metal":
+        labels = sum(np.asarray(a).nbytes for a in (classes, targets) if a is not None)
+        workers = runtime.workers_side_by_side(workers, SEED_WORKERS, network_bytes(data, labels))
+    workers = 1 if workers is None else workers
     if workers == 1:
         return [fit(seed) for seed in seeds]
     with ThreadPoolExecutor(max_workers=min(workers, len(seeds))) as pool:
@@ -691,5 +760,5 @@ def predict_mean(models: Sequence[RealMLPModel], data: PackedDataset, *, rows: s
 
 
 def _check_codes(codes: NDArray[np.uint8] | None, backend: str) -> None:
-    if codes is not None and backend not in GPU_BACKENDS:
-        raise ValueError(f"codes are the GPU backends' row-major copy; backend {backend!r} does not read them")
+    if codes is not None and backend not in CODE_BACKENDS:
+        raise ValueError(f"codes are the GPU and TPU backends' row-major copy; backend {backend!r} does not read them")

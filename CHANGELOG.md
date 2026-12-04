@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.1.0 (2026-12-04)
+
+- **idun_tabm and idun_realmlp on a TPU**: `backend="tpu"` runs the networks on a Google TPU through JAX
+  (`pip install "idun[tpu]"`): the float64 reference's network in float32, its gradients by JAX's differentiation, the
+  same AdamW and dropout draws, identical bits run to run with one JAX and libtpu. Against the reference they stay
+  within the tests' tolerances (on a TPU, the predictions of a network with several target heads and HL-Gauss's within
+  1e-4). A fit's inputs are held on the chip and its steps go up in runs of one program call; a seed bag trains one
+  network a chip. idun_tabm's matrix products run in one bfloat16 pass by default (`idun.tabm.tpu.PRECISION`):
+  on one TPU v5e chip a 6-million-row epoch at 4,096-row batches took 58.6 s, 94.5 s with float32 products, against
+  412 s on a T4; idun_realmlp's run in float32 (56.7 s; 76.5 s on a T4).
+- **idun_gbm** and **JARF** have no TPU backend; on a TPU host idun_gbm's CPU backend runs on the host's cores. The
+  CPU, Metal and CUDA backends are unchanged, bit for bit.
+- **Documentation**: the README shows each learner's speed on an Apple M4, a Tesla T4 and a TPU v5e chip, with a
+  chart and which platform suits what; the benchmarks page has the TPU's rows, the performance guide a TPU section.
+- **idun-numerai**: requires idun 2.1.0; nothing else changed.
+
 ## 2.0.1 (2026-11-18)
 
 - **idun_gbm**: a seed bag fitted side by side (`train_seeds` with `workers` > 1) no longer aborts the process when

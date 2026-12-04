@@ -44,6 +44,7 @@ of your own, a temporal encoder over per-row sequences and validation; see the
 |---|---|---|
 | `"metal"` | Apple silicon, macOS 15 or later | the estimators' default |
 | `"cuda"` | NVIDIA GPUs, `nvidia-cuda-nvrtc` | the same kernels, compiled at run time |
+| `"tpu"` | Google TPUs, `pip install "idun[tpu]"` | the reference network in JAX, gradients by JAX; matrix products in one bfloat16 pass (`idun.tabm.tpu.PRECISION = "highest"` for float32 products) |
 | `"reference"` | anywhere | float64 NumPy; slow, for checks and small tables |
 
 The GPU backends take at most 8 classes. `storage="bf16"` and `micro_batch` apply to them; the reference backend always
@@ -84,7 +85,7 @@ batch size ([Performance guide](../performance.md) on what batch size costs).
 
 | parameter | default | what it does |
 |---|---|---|
-| `n_seeds` | `1` | a seed bag: one network per seed, predicting their mean (`per_seed=True` gives each) |
+| `n_seeds` | `1` | a seed bag: one network per seed, predicting their mean (`per_seed=True` gives each; on a TPU, one network a chip) |
 | `backend` | `"metal"` | `"metal"`, `"cuda"` or `"reference"` |
 | `categorical` | `()` | the categorical columns, by name or position, one-hot encoded |
 | `patience` | `None` | with a validation set, stop after this many epochs without a better score |

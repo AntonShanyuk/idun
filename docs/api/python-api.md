@@ -583,7 +583,7 @@ pred = clf.predict(X_test)  # the most probable class's label
 
 The parameters are `TabMParams`' network and training fields (not `beta1`, `beta2` or the temporal encoder's; the class
 count comes from the labels, at most 8 classes on the GPUs) plus `n_seeds`, `backend` (`"metal"` by default; `"cuda"`,
-or `"reference"` for the float64 network) and `categorical`. The defaults are
+`"tpu"`, or `"reference"` for the float64 network) and `categorical`. The defaults are
 `TabMParams`' (TabM's paper: k = 32, 3 blocks of 512, dropout 0.1, AdamW at 2e-3 with weight decay 3e-4, 256-row
 batches). The paper trains until 16 epochs pass without
 improvement on a validation set: `fit(X, y, eval_set=(X_val, y_val))` scores the validation rows after every epoch
@@ -628,7 +628,11 @@ test), so one run gives every shorter training. The loop ([networks.md](../archi
 contiguous training rows: each epoch a fresh permutation (`PCG64(SeedSequence([seed, epoch, 2]))`),
 batches of `batch_size`, the ragged last batch kept, one AdamW step per batch; the next batch (inputs and labels) is
 gathered on a worker thread while the backend runs the current step. `backend` is `"metal"`, `"cuda"` (an NVIDIA GPU,
-`CudaTabM` below) or `"reference"` (the float64 oracle, small problems only); no automatic choice. `on_epoch(epoch, mean_loss, seconds)` is called after every
+`CudaTabM` below), `"tpu"` (a Google TPU through JAX, `pip install "idun[tpu]"`: the reference network in float32,
+gradients by JAX, a fit's inputs held on the chip unless it takes a `loss` or `sequences`; its matrix products at `idun.tabm.tpu.PRECISION`, `"default"`,
+one bfloat16 pass, unless set to `"high"` or `"highest"`, float32 products, where the tests state the reference's
+tolerances; identical run to run at each) or `"reference"` (the float64 oracle, small problems only); no automatic
+choice. `on_epoch(epoch, mean_loss, seconds)` is called after every
 epoch. `params.micro_batch` reaches the Metal backend unchanged (training and `TabMModel.predict`); the reference
 backend ignores it.
 
@@ -1012,13 +1016,16 @@ on_snapshot=None, codes=None, targets=None, valid=None, patience=None, weight=No
 on the GPU's batches of a packed dataset alike): RealMLP's loop ([networks.md](../architecture/networks.md)
 §8): preprocessing and initialisation on `params.init_rows` random training rows, a fresh permutation each epoch,
 batches of `batch_size` with the last partial batch dropped, step k of K at training fraction k / K; backends `"metal"`,
-`"cuda"` (built the same way, from the uploaded cache) and `"reference"`. `classes`: a `PackedDataset`'s labels, as for `train_tabm`; the Metal backend needs the array page-aligned (above). A wrong shape or dtype, a
+`"cuda"` (built the same way, from the uploaded cache), `"tpu"` (a Google TPU through JAX: the reference network in
+float32, its matrix products at `idun.realmlp.tpu.PRECISION`, `"highest"`, a fit's inputs held on the chip) and
+`"reference"`. `classes`: a `PackedDataset`'s labels, as for `train_tabm`; the Metal backend needs the array page-aligned (above). A wrong shape or dtype, a
 missing `classes` for a packed dataset, or a training row's class at or above `n_classes` (255 included) raises
 `ValueError` before any training. `targets`: for `objective="mse"`, a packed dataset's regression targets, as for
 `train_tabm`; the Metal backend builds the batches on the GPU from the wrapped array (page-aligned, above), so a
 regression fit on the cache needs no dense copy of the inputs, and the model predicts the output values. A non-finite
-target on a training row raises `ValueError` before any training. `codes`: a `shared_codes` copy, which a GPU backend
-places instead of making its own copy; the bits are the same. The GPU backends only (`ValueError` otherwise).
+target on a training row raises `ValueError` before any training. `codes`: a `shared_codes` copy, which a GPU or TPU
+backend places instead of making its own copy; the bits are the same. The GPU and TPU backends only (`ValueError`
+otherwise).
 
 `train_realmlp_seeds(params, data, *, rows, backend, seeds, workers=None, classes=None, codes=None, targets=None) ->
 list[RealMLPModel]` (multi-seed mode): one network per seed, each bit for bit `train_realmlp` with that seed, in `seeds`
@@ -1026,8 +1033,9 @@ order; up to `workers` train side by side on their own backends and threads, all
 gain is modest for RealMLP (four seeds on an Apple M4: 1.16× with two networks in flight, 1.13× with three; its steps
 already keep the GPU busy). Each network references about 4.2 GB on the GPU (`network_bytes`), so `workers=None` takes 2
 or as many as fit the GPU's working set (1 on an 8 GB Apple M1, where two ran 16× slower than one), and a larger
-explicit `workers` raises `ValueError`.
-`workers` > 1 needs `backend="metal"`.
+explicit `workers` raises `ValueError`. With `backend="tpu"` the networks train side by side on the TPU's chips,
+one a chip (`workers=None`), each bit for bit as alone, all made from one `shared_codes` copy. `workers` > 1 needs
+`backend="metal"` or `"tpu"`.
 `predict_mean(models, data, *, rows, backend, codes=None)`: the bag's prediction, the mean of the networks'
 predictions.
 

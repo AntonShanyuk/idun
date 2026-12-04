@@ -12,6 +12,7 @@ Python 3.12 to 3.14. What you get depends on the platform:
 |---|---|---|
 | Apple silicon (M1 or newer), macOS 15 or later | `macosx_15_0_arm64`, with the Metal library | `"metal"`, and the CPU (`"cpu"` for idun_gbm, `"reference"` for the networks) |
 | Linux with an NVIDIA GPU | the pure wheel | `"cuda"` once NVRTC is installed (below), and the CPU |
+| Linux with a Google TPU | the pure wheel with `pip install "idun[tpu]"` | `"tpu"` for the networks (below), and the CPU |
 | Linux without a GPU, Intel Macs | the pure wheel | the CPU |
 
 ### CUDA
@@ -29,6 +30,19 @@ the driver only needs the same CUDA major version as NVRTC: Kaggle's CUDA 13.0 d
 wheel. Tested on a Tesla T4 and an RTX A5000 under CUDA 13 drivers, with NVRTC 13 and 12; a CUDA 12 driver is
 untested. With several GPUs, `IDUN_CUDA_DEVICE=1` puts a process's fits on GPU 1 (idun_gbm's seed bags use every GPU
 by themselves).
+
+### TPU
+
+The TPU backend runs through JAX, which the `tpu` extra installs with Google's TPU runtime:
+
+```bash
+pip install "idun[tpu]"
+```
+
+The TPU backend is the networks': idun_tabm and idun_realmlp run the reference network in JAX (float32 weights,
+gradients by JAX's differentiation; idun_tabm's matrix products in one bfloat16 pass, the TPU's fastest), and a seed
+bag trains one network a chip. idun_gbm has no TPU backend; on a TPU host its CPU
+backend runs on the host's cores. `IDUN_TPU_DEVICE=1` puts a process's fits on chip 1.
 
 ## A first fit with each learner
 
@@ -73,6 +87,7 @@ somewhere slower. Say where each fit runs:
 ```python
 GBMRegressor(backend="cuda")  # an NVIDIA GPU
 GBMRegressor(backend="cpu")  # idun_gbm's CPU backend: the same trees, bit for bit
+TabMRegressor(backend="tpu")  # a Google TPU (pip install "idun[tpu]")
 TabMRegressor(backend="reference")  # the networks' float64 NumPy reference: slow, for checks and small tables
 ```
 
@@ -111,7 +126,7 @@ the [Python API](api/python-api.md) has the rest.
 ## Determinism
 
 The same data, parameters and seed give the same bits, run after run: idun_gbm on every backend alike, the networks
-on the same GPU. Seeds are explicit (`seed`, and a seed bag's `seed`, `seed + 1`, ...); nothing reads the clock or a
+on the same GPU or TPU. Seeds are explicit (`seed`, and a seed bag's `seed`, `seed + 1`, ...); nothing reads the clock or a
 global generator. What is guaranteed where is on the [Determinism and testing](testing.md) page.
 
 ## Next

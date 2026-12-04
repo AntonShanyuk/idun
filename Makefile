@@ -12,19 +12,20 @@ RUN := uv run --frozen
 PKG := packages/idun
 NATIVE_SRC := $(shell find $(PKG)/native $(PKG)/src/idun \( -name '*.mm' -o -name '*.h' -o -name '*.metal' -o -name '*.cu' \) -type f)
 UNAME := $(shell uname -s)
-# Tests that need an NVIDIA GPU (cuda) or its compiler (nvrtc) run where those exist: make check-cuda, make cuda-compile.
+# Tests that need an NVIDIA GPU (cuda), its compiler (nvrtc) or a TPU (tpu) run where those exist: make check-cuda,
+# make cuda-compile, make check-tpu.
 # Off macOS the Metal tests are deselected by name too: Metal runs on Apple silicon only.
 ifeq ($(UNAME),Darwin)
-HERE := 'not cuda and not nvrtc'
+HERE := 'not cuda and not nvrtc and not tpu'
 else
-HERE := 'not metal and not cuda and not nvrtc'
+HERE := 'not metal and not cuda and not nvrtc and not tpu'
 endif
 COV_LIB := $(PKG)/build/coverage/lib/libidun_metal.dylib
 PROF_DIR := $(PKG)/build/coverage/prof
 LINUX_IMAGE := python:3.13-slim
 UV_VERSION := $(word 2,$(shell uv --version))
 
-.PHONY: help setup native wheels fmt lint test coverage coverage-native test-metal-validation test-metal-mirrored check-cuda cuda-compile precommit check build docs clean
+.PHONY: help setup native wheels fmt lint test coverage coverage-native test-metal-validation test-metal-mirrored check-cuda cuda-compile check-tpu precommit check build docs clean
 
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-24s %s\n", $$1, $$2}'
@@ -82,13 +83,16 @@ test-metal-mirrored: native ## Metal tests on the mirrored device: the host reac
 check-cuda: ## The CUDA tests in guard mode: on a machine with an NVIDIA GPU, its driver and NVRTC
 	IDUN_CUDA_GUARD=1 $(RUN) pytest -q -m cuda -p no:cacheprovider tests/unit
 
+check-tpu: ## The TPU tests: on a machine with a TPU and jax[tpu]
+	$(RUN) pytest -q -m tpu -p no:cacheprovider tests/unit
+
 cuda-compile: ## In a Linux container (Docker): NVRTC compiles every CUDA source without a warning; the CPU unit tests
 	git ls-files -co --exclude-standard -z packages tests/unit tests/conftest.py tests/oracle.py pyproject.toml uv.lock \
 		| COPYFILE_DISABLE=1 tar --no-xattrs --null -T - -cf - \
 		| docker run --rm -i -e UV_LINK_MODE=copy $(LINUX_IMAGE) bash -euc 'mkdir /work && cd /work && tar -xf - \
 			&& pip install -q --root-user-action=ignore uv==$(UV_VERSION) && uv sync --frozen --group nvrtc \
 			&& uv run --frozen pytest -q -m nvrtc -p no:cacheprovider tests/unit \
-			&& uv run --frozen pytest -q -m "not metal and not cuda and not nvrtc" -p no:cacheprovider tests/unit'
+			&& uv run --frozen pytest -q -m "not metal and not cuda and not nvrtc and not tpu" -p no:cacheprovider tests/unit'
 
 precommit: lint coverage ## The fast gates
 

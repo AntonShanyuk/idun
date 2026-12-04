@@ -8,9 +8,26 @@ import idun
 from idun.nn.inputs import MatrixData
 from idun.nn.table import TableEncoder
 from idun.tabm import TabMClassifier, TabMParams, TabMRegressor, Validation, train_tabm
+from idun.tabm import tpu as tpu_tabm
+from idun.tpu import runtime as tpu_runtime
 
 TINY: dict[str, Any] = {"members": 2, "blocks": 1, "width": 16, "batch_size": 32, "epochs": 4, "learning_rate": 1e-2}
-GPU = [pytest.param("metal", marks=pytest.mark.metal), pytest.param("cuda", marks=pytest.mark.cuda)]  # each, marked
+GPU = [
+    pytest.param("metal", marks=pytest.mark.metal),
+    pytest.param("cuda", marks=pytest.mark.cuda),
+    pytest.param("tpu", id="tpu-on-jax-cpu"),
+    pytest.param("tpu", marks=pytest.mark.tpu),
+]  # each, marked
+
+
+@pytest.fixture(autouse=True)
+def tpu_platform(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The TPU backend's platform: JAX's CPU device, or a TPU for the tests marked ``tpu``; its products at highest.
+
+    The float64 reference's tolerances are the TPU's at ``"highest"`` (float32 products), not at its default precision.
+    """
+    monkeypatch.setenv(tpu_runtime.PLATFORM_ENV, "tpu" if request.node.get_closest_marker("tpu") else "cpu")
+    monkeypatch.setattr(tpu_tabm, "PRECISION", "highest")
 
 
 def table(n: int = 240, seed: int = 1) -> tuple[np.ndarray, np.ndarray]:
@@ -110,3 +127,13 @@ def test_an_eval_set_keeps_each_networks_best_epoch(tmp_path: Path) -> None:
     assert len(regressor.valid_score_) == TINY["epochs"]
     unvalidated = TabMRegressor(**TINY, backend="reference").fit(x, y)
     assert (unvalidated.best_epoch_, unvalidated.valid_score_) == (None, [])
+
+
+@pytest.mark.parametrize("platform", [pytest.param("cpu", id="jax-cpu"), pytest.param("tpu", marks=pytest.mark.tpu)])
+def test_a_seed_bag_on_the_tpu_chips_is_its_seeds_one_by_one(platform: str) -> None:
+    x, y = table()
+    bag = TabMClassifier(**TINY, n_seeds=3, seed=5, backend="tpu").fit(x, y)
+    each = bag.predict_proba(x, per_seed=True)
+    for i in range(3):
+        alone = TabMClassifier(**TINY, seed=5 + i, backend="tpu").fit(x, y)
+        np.testing.assert_array_equal(each[:, i], alone.predict_proba(x))

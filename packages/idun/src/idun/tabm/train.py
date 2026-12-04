@@ -4,11 +4,13 @@ The loop: each epoch a fresh permutation of the training rows, batches of ``batc
 kept, one AdamW step per batch, final weights after ``epochs`` epochs. Every draw is idun's own and counter-based: the
 epoch order from ``PCG64(SeedSequence([seed, epoch, ORDER_SALT]))``, the initial weights from `reference.init`, the
 dropout masks from the absolute row and the global step. The next batch's inputs are gathered on a worker thread while
-the backend runs the current step.
+the backend runs the current step. On a TPU the fit's inputs are held on the chip instead (`idun.nn.resident`), and
+each epoch's steps go up as runs that gather their batches there (`TpuTabM.train_rows`), the same bits as host
+batches; a fit with a loss of the caller's or with sequences takes host batches there too.
 
 Backends: ``"metal"`` (`idun.tabm.metal.MetalTabM`, fp32 on an Apple GPU), ``"cuda"`` (`idun.tabm.cuda.CudaTabM`,
-fp32 on an NVIDIA GPU) and ``"reference"`` (`ReferenceTabM`, the NumPy reference in float64; the oracle for small
-problems). No automatic choice between them.
+fp32 on an NVIDIA GPU), ``"tpu"`` (`idun.tabm.tpu.TpuTabM`, fp32 on a TPU through JAX) and ``"reference"``
+(`ReferenceTabM`, the NumPy reference in float64; the oracle for small problems). No automatic choice between them.
 
 Labels: a packed dataset's come as an ``(n_rows, 1)`` uint8 class array (``classes``), or for the ``"mse"`` objective
 as an ``(n_rows, 1)`` float32 target array (``targets``); more columns are experimental, not covered by the
@@ -19,6 +21,7 @@ plan (``batches``, a function of the epoch: `BatchPlan`) in place of the built-i
 """
 
 import hashlib
+import itertools
 import json
 import os
 import time
@@ -33,7 +36,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from idun.errors import MultiTargetQualityWarning
-from idun.nn import inputs
+from idun.nn import inputs, resident
 from idun.nn.inputs import Data
 from idun.nn.training import FitReport, Validation, checked_weights, epoch_order, score, softmax
 from idun.tabm import embeddings as emb
@@ -44,8 +47,9 @@ from idun.tabm.metal import MetalTabM
 from idun.tabm.params import TabMParams, scheduled_rate
 from idun.tabm.reference import Loss
 from idun.tabm.sequences import Sequences
+from idun.tabm.tpu import TpuTabM
 
-BACKENDS = ("metal", "cuda", "reference")
+BACKENDS = ("metal", "cuda", "tpu", "reference")
 FORMAT = "idun-tabm"
 FORMAT_VERSION = 1  # single-target models; multi-target ones are version 2 (meta "multi_target")
 MULTI_TARGET_VERSION = 2
@@ -245,7 +249,7 @@ def make_backend(
     sequence_shape: tuple[int, int] | None = None,
     bins_shape: tuple[int, int] | None = None,
 ) -> InferenceBackend:
-    """Construct the backend called ``name`` (``"metal"``, ``"cuda"`` or ``"reference"``) with ``targets`` target heads.
+    """Construct the backend ``name`` (``"metal"``, ``"cuda"``, ``"tpu"``, ``"reference"``) with ``targets`` heads.
 
     ``sequence_shape`` ``(S, C)``: the rows' sequences, for a network with an encoder. ``bins_shape`` ``(F, P)``: the
     embedded inputs and their encoding's components, for a network with piecewise-linear embeddings.
@@ -254,6 +258,8 @@ def make_backend(
         return MetalTabM(params, n_inputs, max_batch, targets, sequence_shape, bins_shape)
     if name == "cuda":
         return CudaTabM(params, n_inputs, max_batch, targets, sequence_shape, bins_shape)
+    if name == "tpu":
+        return TpuTabM(params, n_inputs, max_batch, targets, sequence_shape, bins_shape)
     if name == "reference":
         return ReferenceTabM(params, n_inputs, targets, sequence_shape, bins_shape)
     raise ValueError(f"unknown backend {name!r}; the backends are {BACKENDS}")
@@ -634,6 +640,25 @@ def _validation_score(net: InferenceBackend, params: TabMParams, valid: Validati
     return score(np.concatenate(parts), valid.data.y[lo:hi], valid.data.n_classes)
 
 
+def _encoding(data: Data) -> resident.Encoding:
+    """Return TabM's encoding of raw inputs (`idun.nn.resident`): the codes as ``(code − 2) / 2``, the rest as they are.
+
+    The host's float32 arithmetic of `inputs.dense_inputs`, so the inputs held on a chip are the host's bits.
+    """
+    if isinstance(data, inputs.MatrixData):
+        return lambda values, _: values
+    n_named, n_obf = len(data.named_features), len(data.obfuscated_features)
+
+    def encode(values: NDArray[np.float32], first: int) -> NDArray[np.float32]:
+        out = values.copy()
+        start, stop = max(n_named - first, 0), min(n_named + n_obf - first, values.shape[1])
+        if start < stop:
+            out[:, start:stop] = (values[:, start:stop] - 2.0) / 2.0
+        return out
+
+    return encode
+
+
 def _step(net: InferenceBackend, loss: Loss | None, x: NDArray[np.float32], y: NDArray[Any] | None,
           rows: NDArray[np.int64], step: int, seq: NDArray[np.float32] | None,
           weights: NDArray[np.float32] | None = None) -> float:  # fmt: skip
@@ -726,6 +751,81 @@ def _end_epoch(
         on_weights(epoch, net.weights())
 
 
+@dataclass
+class _Ends:
+    """What an epoch's end does in a fit: the report, the checkpoint, the callbacks, early stopping."""
+
+    net: InferenceBackend
+    report: FitReport
+    checkpoint: tuple[Path | None, dict[str, Any]]
+    on_epoch: Callable[[int, float, float], None] | None
+    on_weights: Callable[[int, reference.Weights], None] | None
+    keeper: "_Keeper | None"
+    begin: float  # when this run of the fit began
+    spent: float  # the training seconds of the runs before it (a resumed fit)
+    epoch_begin: float
+
+    def after(self, epoch: int, losses: list[float]) -> bool:
+        """Record epoch ``epoch`` and its steps' ``losses`` (`_end_epoch`); return whether training stops there."""
+        now = time.perf_counter()
+        _end_epoch(self.net, self.report, epoch, losses, now - self.epoch_begin, self.spent + now - self.begin,
+                   self.checkpoint, self.on_epoch, self.on_weights)  # fmt: skip
+        self.epoch_begin = now
+        return self.keeper is not None and self.keeper.after(epoch)  # no better epoch for `patience` epochs
+
+
+def _held_epochs(
+    net: TpuTabM, data: Data, plan: Iterator[tuple[int, int, NDArray[np.int64]]],
+    schedule: Callable[[int], float | None] | None, labels_of: Callable[[NDArray[np.int64]], NDArray[Any]],
+    weigh: Callable[[NDArray[np.int64]], NDArray[np.float32] | None], ends: _Ends,
+) -> None:  # fmt: skip
+    """Train the plan's epochs on inputs held on the chip, each epoch's steps in runs (`TpuTabM.train_rows`)."""
+    net.bind(resident.host_inputs(data, _encoding(data)))
+    for epoch, run in itertools.groupby(plan, key=lambda item: item[0]):
+        losses = net.train_rows([
+            (rows, step, labels_of(rows), weigh(rows), None if schedule is None else schedule(step))
+            for _, step, rows in run
+        ])  # fmt: skip
+        if ends.after(epoch, losses):
+            break  # the best epoch's weights
+
+
+def _host_epochs(
+    net: InferenceBackend, data: Data, loss: Loss | None, sequences: Sequences | None,
+    plan: Iterator[tuple[int, int, NDArray[np.int64]]], schedule: Callable[[int], float | None] | None,
+    labels_of: Callable[[NDArray[np.int64]], NDArray[Any]],
+    weigh: Callable[[NDArray[np.int64]], NDArray[np.float32] | None], ends: _Ends,
+) -> None:  # fmt: skip
+    """Train the plan's epochs on batches gathered on the host, the next while the backend runs this one."""
+    with ThreadPoolExecutor(max_workers=1) as pool:
+
+        def gather(
+            rows: NDArray[np.int64],
+        ) -> tuple[NDArray[np.float32], NDArray[Any] | None, NDArray[np.float32] | None]:
+            y = None if loss is not None else labels_of(rows)
+            seq = None if sequences is None else sequences.gather(rows)
+            return inputs.dense_inputs(data, rows), y, seq
+
+        losses: list[float] = []
+        current = next(plan, None)
+        pending = pool.submit(gather, current[2]) if current is not None else None
+        while current is not None and pending is not None:
+            epoch, global_step, batch_rows = current
+            upcoming = next(plan, None)
+            x, y, seq = pending.result()
+            if upcoming is not None:
+                pending = pool.submit(gather, upcoming[2])  # gathered while the GPU runs this step
+            if schedule is not None:
+                net.set_learning_rate(schedule(global_step))
+            losses.append(_step(net, loss, x, y, batch_rows, global_step, seq, weigh(batch_rows)))
+            if upcoming is None or upcoming[0] != epoch:
+                stop = ends.after(epoch, losses)
+                losses = []
+                if stop:
+                    break  # the best epoch's weights
+            current = upcoming
+
+
 def train_tabm(
     params: TabMParams,
     data: Data,
@@ -813,8 +913,7 @@ def train_tabm(
     n_inputs = inputs.n_inputs(data)
     most = params.batch_size if batches is not None else min(params.batch_size, hi - lo)
     net, bins = _network(backend, params, data, (lo, hi), most, n_targets, shape, embedded)
-    begin = epoch_begin = time.perf_counter()
-    losses: list[float] = []
+    begin = time.perf_counter()
     path = None if checkpoint is None else Path(checkpoint)
     fit = {"params": asdict(params), "n_rows": data.n_rows, "n_inputs": n_inputs, "train_rows": [lo, hi],
            "targets": n_targets, "sequences": None if shape is None else list(shape), "backend": backend,
@@ -825,40 +924,22 @@ def train_tabm(
         first_epoch, report, steps = _begin(
             net, path, fit, params, reference.init(params, n_inputs, n_targets, sequence_inputs, bins)
         )
-        spent = report.seconds
         keeper = None if valid is None else _Keeper(net, params, valid, most, report, patience)
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        ends = _Ends(net, report, (path, fit), on_epoch, on_weights, keeper, begin, report.seconds, begin)
+        plan = _plan(params, lo, hi, first_epoch, batches, steps)
+        schedule = _schedule(params, hi - lo, batches)
 
-            def gather(
-                rows: NDArray[np.int64],
-            ) -> tuple[NDArray[np.float32], NDArray[Any] | None, NDArray[np.float32] | None]:
-                y = None if loss is not None else _batch_labels(params, data, rows, classes, targets, n_targets)
-                seq = None if sequences is None else sequences.gather(rows)
-                return inputs.dense_inputs(data, rows), y, seq
+        def labels_of(batch_rows: NDArray[np.int64]) -> NDArray[Any]:
+            return _batch_labels(params, data, batch_rows, classes, targets, n_targets)
 
-            plan = _plan(params, lo, hi, first_epoch, batches, steps)
-            schedule = _schedule(params, hi - lo, batches)
-            current = next(plan, None)
-            pending = pool.submit(gather, current[2]) if current is not None else None
-            while current is not None and pending is not None:
-                epoch, global_step, batch_rows = current
-                upcoming = next(plan, None)
-                x, y, seq = pending.result()
-                if upcoming is not None:
-                    pending = pool.submit(gather, upcoming[2])  # gathered while the GPU runs this step
-                if schedule is not None:
-                    net.set_learning_rate(schedule(global_step))
-                losses.append(_step(net, loss, x, y, batch_rows, global_step, seq,
-                                    None if weights is None else weights[batch_rows - lo]))  # fmt: skip
-                if upcoming is None or upcoming[0] != epoch:
-                    now = time.perf_counter()
-                    _end_epoch(net, report, epoch, losses, now - epoch_begin, spent + now - begin,
-                               (path, fit), on_epoch, on_weights)  # fmt: skip
-                    losses, epoch_begin = [], now
-                    if keeper is not None and keeper.after(epoch):
-                        break  # no better epoch for `patience` epochs: the best one's weights
-                current = upcoming
-        report.seconds = spent + time.perf_counter() - begin
+        def weigh(batch_rows: NDArray[np.int64]) -> NDArray[np.float32] | None:
+            return None if weights is None else weights[batch_rows - lo]
+
+        if isinstance(net, TpuTabM) and loss is None and sequences is None:  # each batch gathered on the chip
+            _held_epochs(net, data, plan, schedule, labels_of, weigh, ends)
+        else:
+            _host_epochs(net, data, loss, sequences, plan, schedule, labels_of, weigh, ends)
+        report.seconds = ends.spent + time.perf_counter() - begin
         kept = net.weights() if keeper is None or keeper.best is None else keeper.best
         return TabMModel(params, kept, n_inputs, (lo, hi), report, multi_target=n_targets > 1,
                          sequence_inputs=sequence_inputs)  # fmt: skip
