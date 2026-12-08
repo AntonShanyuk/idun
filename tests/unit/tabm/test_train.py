@@ -24,7 +24,7 @@ TINY = TabMParams(
 GPU = [
     pytest.param("metal", marks=pytest.mark.metal),
     pytest.param("cuda", marks=pytest.mark.cuda),
-    pytest.param("tpu", id="tpu-on-jax-cpu"),
+    pytest.param("tpu", id="tpu-on-jax-cpu", marks=pytest.mark.jax),
     pytest.param("tpu", marks=pytest.mark.tpu),
 ]  # each, marked
 

@@ -4,6 +4,7 @@ Each test runs on Metal, on CUDA, and on CUDA's host layer over the fake driver 
 (the ``gpu`` fixture, tests/unit/gbm/conftest.py).
 """
 
+import dataclasses
 import gc
 
 import numpy as np
@@ -37,8 +38,10 @@ def multi_of(gpu: str) -> DeviceMultiTarget:
     return backend
 
 
-def pair(gpu: str, n_rows: int = 5000, seed: int = 3) -> tuple[TinyData, FeatureLayout, CPUBackend, DeviceBackend]:
-    data = make_tiny(n_rows + LO + 13, n_countries=11, seed=seed)
+def pair(
+    gpu: str, n_rows: int = 5000, seed: int = 3, code_levels: int = 5
+) -> tuple[TinyData, FeatureLayout, CPUBackend, DeviceBackend]:
+    data = make_tiny(n_rows + LO + 13, n_countries=11, seed=seed, code_levels=code_levels)
     layout = FeatureLayout.of(data)
     cpu, fast = CPUBackend(), backend_of(gpu)
     for backend in (cpu, fast):
@@ -167,8 +170,9 @@ def test_predict_trees_matches(gpu: str) -> None:
     assert fast.predict(data, FeatureLayout.of(data), 0, 10, Forest.empty(0, 2)).tolist() == [0.0] * 10
 
 
-def test_a_short_fit_is_identical(gpu: str) -> None:
-    data = make_tiny(3000, n_countries=9, seed=4)
+@pytest.mark.parametrize("code_levels", [5, 7, 16])
+def test_a_short_fit_is_identical(gpu: str, code_levels: int) -> None:
+    data = make_tiny(3000, n_countries=9, seed=4, code_levels=code_levels)
     params = gbm.Params(
         num_trees=5,
         max_depth=4,
@@ -188,6 +192,20 @@ def test_a_short_fit_is_identical(gpu: str) -> None:
         np.testing.assert_array_equal(getattr(fast.forest, name), getattr(cpu.forest, name), err_msg=name)
 
 
+def test_a_fit_does_not_depend_on_the_code_width(gpu: str) -> None:
+    """Codes 0..4 declared with 7 and 16 levels (the kernels of 8 and 16 cells): each GPU fit is the CPU's fit of the
+    five-level data (no extra_trees: its thresholds are drawn over the declared levels)."""
+    data = make_tiny(3000, n_countries=9, seed=8)
+    params = gbm.Params(num_trees=4, max_depth=4, max_leaves=12, min_data_in_leaf=1, lambda_l2=1.0, cat_l2=0.0,
+                        cat_smooth=1.0, min_data_per_group=5, feature_fraction=0.9, bagging_fraction=0.8,
+                        bagging_freq=1)  # fmt: skip
+    reference = gbm.train(params, data, rows=slice(0, 2900), backend="cpu")
+    for levels in (7, 16):
+        fast = gbm.train(params, dataclasses.replace(data, code_levels=levels), rows=slice(0, 2900), backend=gpu)
+        for name in ("kind", "feature", "threshold", "missing_left", "cat_left", "leaf_value", "leaf_count"):
+            np.testing.assert_array_equal(getattr(fast.forest, name), getattr(reference.forest, name), err_msg=name)
+
+
 def test_misuse_raises_and_close_releases(gpu: str) -> None:
     data = make_tiny(40)
     layout = FeatureLayout.of(data)
@@ -204,11 +222,17 @@ def test_misuse_raises_and_close_releases(gpu: str) -> None:
     gc.collect()
 
 
-@pytest.mark.parametrize(("n_slots", "half_bins"), [(1, 2), (2, 2), (4, 2), (5, 2), (20, 2), (3, 64), (17, 8)])
-def test_histograms_obfuscated_matches(gpu: str, n_slots: int, half_bins: int) -> None:
-    """Kernel histograms_obfuscated_one (a single model, K = 1): the bitmask path, the per-row path, wide q."""
+@pytest.mark.parametrize(
+    ("n_slots", "half_bins", "code_levels"),
+    [(1, 2, 5), (2, 2, 5), (4, 2, 5), (5, 2, 5), (20, 2, 5), (3, 64, 5), (17, 8, 5), (2, 2, 7), (20, 2, 7),
+     (2, 8, 16), (17, 2, 16), (1, 2, 2), (20, 2, 9)],
+)  # fmt: skip
+def test_histograms_obfuscated_matches(gpu: str, n_slots: int, half_bins: int, code_levels: int) -> None:
+    """Kernel histograms_obfuscated_one (a single model, K = 1): the bitmask path, the per-row path, wide q; codes of
+    5 levels and of the wider kernels' (8 and 16 cells)."""
     n_rows = 2 * passes.OBFUSCATED_ROWS_PER_GROUP + 77  # several row groups; LO = 7 is not 32-row aligned
-    data, layout, cpu, fast = pair(gpu, n_rows=n_rows, seed=n_slots)
+    data, layout, cpu, fast = pair(gpu, n_rows=n_rows, seed=n_slots, code_levels=code_levels)
+    assert layout.code_levels == code_levels
     generator = np.random.default_rng(n_slots)
     bag = (generator.random(n_rows) < 0.8).astype(np.uint8)
     width = 32 if n_slots > 2 else 4
@@ -230,27 +254,33 @@ def test_histograms_obfuscated_matches(gpu: str, n_slots: int, half_bins: int) -
 
 
 @pytest.mark.parametrize(
-    ("k", "n_slots", "half_bins"),
+    ("k", "n_slots", "half_bins", "code_levels"),
     [
-        (1, 1, 2),
-        (3, 2, 2),
-        (4, 5, 2),
-        (5, 20, 2),
-        (11, 7, 8),
-        (15, 3, 64),
-        (12, 32, 2),
-        (8, 6, 2),
-        (16, 3, 2),
-        (31, 5, 8),
-        (47, 2, 2),
+        (1, 1, 2, 5),
+        (3, 2, 2, 5),
+        (4, 5, 2, 5),
+        (5, 20, 2, 5),
+        (11, 7, 8, 5),
+        (15, 3, 64, 5),
+        (12, 32, 2, 5),
+        (8, 6, 2, 5),
+        (16, 3, 2, 5),
+        (31, 5, 8, 5),
+        (47, 2, 2, 5),
+        (3, 2, 2, 7),
+        (11, 7, 8, 16),
+        (5, 20, 2, 9),
+        (16, 3, 2, 8),
     ],
 )
-def test_histograms_multi_and_build_histograms_multi_match(gpu: str, k: int, n_slots: int, half_bins: int) -> None:
+def test_histograms_multi_and_build_histograms_multi_match(
+    gpu: str, k: int, n_slots: int, half_bins: int, code_levels: int
+) -> None:
     """Kernels max_residuals, quantize_residuals, row_slots, histograms_multi (1..4 words, one and several slot and
-    target chunks, wide q), build_histograms_multi, leaf_partials and update_predictions (one shared node array)
-    against the CPU reference on K targets."""
+    target chunks, wide q; codes of 5 levels and of the wider kernels'), build_histograms_multi, leaf_partials and
+    update_predictions (one shared node array) against the CPU reference on K targets."""
     n_rows = 3 * 16384 // 2 + 77  # several row groups at every half_bins; LO = 7 is not 32-row aligned
-    data = make_tiny(n_rows + LO + 13, n_countries=11, seed=k)
+    data = make_tiny(n_rows + LO + 13, n_countries=11, seed=k, code_levels=code_levels)
     layout = FeatureLayout.of(data)
     generator = np.random.default_rng(k)
     ys = np.stack([generator.random(n_rows) for _ in range(k)]).astype(np.float32)
@@ -421,11 +451,11 @@ def test_a_fit_may_start_from_given_predictions(gpu: str) -> None:
         many.set_predictions(start[None])
 
 
-@pytest.mark.parametrize("k", [1, 2])
-def test_quantized_hessians_and_their_histograms_match(gpu: str, k: int) -> None:
+@pytest.mark.parametrize(("k", "code_levels"), [(1, 5), (2, 5), (1, 7), (2, 11)])
+def test_quantized_hessians_and_their_histograms_match(gpu: str, k: int, code_levels: int) -> None:
     """Kernels: quantize_gradients and the histogram passes (one model's and K models') on the hessians' buffers."""
     n = 5000
-    data = make_tiny(n + LO + 13, n_countries=11, seed=5)
+    data = make_tiny(n + LO + 13, n_countries=11, seed=5, code_levels=code_levels)
     layout = FeatureLayout.of(data)
     ys = np.stack([np.asarray(data.target[LO : LO + n], np.float32)] * k)
     cpu, fast = get_many("cpu", k), get_many(gpu, k)

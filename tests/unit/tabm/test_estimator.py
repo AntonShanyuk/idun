@@ -15,7 +15,7 @@ TINY: dict[str, Any] = {"members": 2, "blocks": 1, "width": 16, "batch_size": 32
 GPU = [
     pytest.param("metal", marks=pytest.mark.metal),
     pytest.param("cuda", marks=pytest.mark.cuda),
-    pytest.param("tpu", id="tpu-on-jax-cpu"),
+    pytest.param("tpu", id="tpu-on-jax-cpu", marks=pytest.mark.jax),
     pytest.param("tpu", marks=pytest.mark.tpu),
 ]  # each, marked
 
@@ -129,7 +129,9 @@ def test_an_eval_set_keeps_each_networks_best_epoch(tmp_path: Path) -> None:
     assert (unvalidated.best_epoch_, unvalidated.valid_score_) == (None, [])
 
 
-@pytest.mark.parametrize("platform", [pytest.param("cpu", id="jax-cpu"), pytest.param("tpu", marks=pytest.mark.tpu)])
+@pytest.mark.parametrize(
+    "platform", [pytest.param("cpu", id="jax-cpu", marks=pytest.mark.jax), pytest.param("tpu", marks=pytest.mark.tpu)]
+)
 def test_a_seed_bag_on_the_tpu_chips_is_its_seeds_one_by_one(platform: str) -> None:
     x, y = table()
     bag = TabMClassifier(**TINY, n_seeds=3, seed=5, backend="tpu").fit(x, y)

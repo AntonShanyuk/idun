@@ -1,5 +1,6 @@
 """idun.nn.resident: a batch gathered from the held arrays is the host's batch, bit for bit."""
 
+import tracemalloc
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +61,7 @@ def test_a_packed_dataset_s_batch_is_the_host_s_for_tabm_s_and_the_raw_codes(nn_
                                   inputs.dense_inputs(data, rows, raw_codes=True))  # fmt: skip
 
 
+@pytest.mark.jax
 def test_an_encoding_of_each_column_gives_the_host_s_bits_on_jax(nn_cache: Path, jnp: Any) -> None:
     data = PackedDataset.open(nn_cache, binning="r1")
     rows = rows_of(data)
@@ -73,6 +75,7 @@ def test_an_encoding_of_each_column_gives_the_host_s_bits_on_jax(nn_cache: Path,
     np.testing.assert_array_equal(found, expected)
 
 
+@pytest.mark.jax
 def test_a_matrix_goes_up_encoded_and_takes_no_codes(jnp: Any) -> None:
     x = (np.arange(24).reshape(6, 4) / 7).astype(np.float32)
     matrix = inputs.MatrixData(x, np.zeros(6, np.int64), 2)
@@ -85,6 +88,47 @@ def test_a_matrix_goes_up_encoded_and_takes_no_codes(jnp: Any) -> None:
     np.testing.assert_array_equal(found, encode(x, 0)[rows])
     with pytest.raises(ValueError, match="no codes"):
         resident.host_inputs(matrix, encode, codes=np.zeros((6, 1), np.uint8))
+
+
+@pytest.mark.parametrize("n_rows", [0, 1, 999, 1000, 4321])
+def test_rows_encoded_in_chunks_are_the_one_pass_encoding(monkeypatch: pytest.MonkeyPatch, n_rows: int) -> None:
+    monkeypatch.setattr(resident, "ENCODE_ROWS", 1000)
+    x = np.random.default_rng(n_rows).normal(size=(n_rows, 5)).astype(np.float32)
+    encode = squashed(np.array([1.0, 0.5, 2.0, 3.0, 0.25]))
+    held = resident.host_inputs(inputs.MatrixData(x, np.zeros(n_rows, np.int64), 2), encode)
+    assert held.dense.dtype == np.float32
+    assert held.dense.shape == (n_rows, 5)
+    np.testing.assert_array_equal(held.dense, encode(x, 0))
+
+
+def test_a_packed_dataset_s_named_inputs_are_encoded_in_chunks(nn_cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    data = PackedDataset.open(nn_cache, binning="r1")
+    n_named = len(data.named_features)
+    encode = squashed(np.linspace(0.5, 2.0, n_named + len(data.obfuscated_features) + len(data.countries)))
+    whole = resident.host_inputs(data, encode)
+    monkeypatch.setattr(resident, "ENCODE_ROWS", 7)
+    for name, array in resident.host_inputs(data, encode, codes=whole.codes).arrays().items():
+        np.testing.assert_array_equal(array, whole.arrays()[name], err_msg=name)
+    named = np.nan_to_num(np.asarray(data.named_values, np.float32).T, nan=0.0)
+    np.testing.assert_array_equal(whole.dense, encode(named, 0))
+
+
+def test_a_matrix_s_encoding_takes_temporaries_of_a_chunk_only() -> None:
+    """A float64 encoding of 200,000 rows: the traced peak is the result plus a few chunks' float64 copies, far below
+    the several whole-matrix copies of one pass."""
+    n, width = 200_000, 24
+    x = np.random.default_rng(0).normal(size=(n, width)).astype(np.float32)
+    matrix = inputs.MatrixData(x, np.zeros(n, np.int64), 2)
+    encode = squashed(np.full(width, 1.5))
+    tracemalloc.start()
+    try:
+        held = resident.host_inputs(matrix, encode)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    chunk = resident.ENCODE_ROWS * width * 8  # one chunk's float64 copy
+    assert peak <= held.dense.nbytes + 6 * chunk
+    assert 6 * chunk < 3 * n * width * 8  # the bound is below three float64 copies of the whole matrix
 
 
 def test_codes_of_another_shape_are_refused(nn_cache: Path) -> None:

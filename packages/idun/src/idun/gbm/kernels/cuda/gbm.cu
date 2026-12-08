@@ -6,6 +6,8 @@
 // sum round separately); draws from the row's absolute index. A kernel's arguments are its buffers in the order of
 // the kernel table in idun/gbm/backends/device.py (`const` for the ones it only reads), then its params struct by
 // value, mirrored by a ctypes.Structure there. Kernels are `extern "C"`: the module exports their plain names.
+// The kernels of codes are templated bodies over BINS, a code's histogram cells, exported for 5 (the plain names), 8
+// and 16 (`_8`, `_16`), as the Metal kernels are instantiated.
 //
 // Metal's threadgroup is a block here, its threadgroup memory is shared memory (the host sizes the dynamic part
 // per launch), and its SIMD group is a warp: 32 lanes on both. The lane kernels run one warp per block; every
@@ -21,7 +23,6 @@ static const uint CATEGORICAL = 2;
 static const uint MISSING_BIN = 255;
 static const uint MAX_LEAVES = 256;
 static const uint LANES = 32;
-static const uint OBFUSCATED_BINS = 5;
 static const uint MAX_ENTRIES = 16;    // entries per chunk: at most one per (model, slot) pair
 static const uint WARP = 0xFFFFFFFFu;  // every lane of a warp
 
@@ -350,6 +351,34 @@ static __device__ __forceinline__ uint above(const Codes &codes, uint t) {
   return mask;
 }
 
+// Rows of a 32-row block whose code is > t, t = 0..14 (any nibble): bit j = row j. Each byte's two nibbles are
+// compared apart: a nibble v plus 15 - t carries into bit 4 iff v > t, and a byte never carries into the next.
+static __device__ __forceinline__ uint above_wide(const Codes &codes, uint t) {
+  uint bias = (15u - t) * 0x01010101u;
+  uint mask = 0;
+  for (uint w = 0; w < 4; ++w) {
+    uint x = codes.word[w];
+    uint even = (((x & 0x0F0F0F0Fu) + bias) >> 4) & 0x01010101u;        // row 2i at bit 8i
+    uint odd = ((((x >> 4) & 0x0F0F0F0Fu) + bias) >> 4) & 0x01010101u;  // row 2i + 1 at bit 8i
+    uint hit = even | (odd << 4);                                       // one bit per nibble, at 4k, as `above`
+    hit = (hit | (hit >> 3)) & 0x03030303u;
+    hit = (hit | (hit >> 6)) & 0x000F000Fu;
+    hit = (hit | (hit >> 12)) & 0x000000FFu;
+    mask |= hit << (8 * w);
+  }
+  return mask;
+}
+
+// The "code > t" masks of a block, t = -1 .. BINS - 2: `above` for the five-cell kernels (codes 0..4), `above_wide`
+// for the wider ones.
+template <uint BINS>
+static __device__ __forceinline__ void code_masks(const Codes &codes, uint *gt) {
+  gt[0] = 0xFFFFFFFFu;
+  for (uint t = 1; t < BINS; ++t) {
+    gt[t] = BINS == 5 ? above(codes, t - 1) : above_wide(codes, t - 1);
+  }
+}
+
 // Histograms of obfuscated features for K models, one feature per lane ("lane owns column"). A block is one warp:
 // its 32 lanes take 32 sampled features and walk the same rows in 32-row blocks aligned on absolute rows, for every
 // (model, slot) pair of one chunk (`entries` [chunk_start[c], chunk_start[c + 1])). Per row block, lane j writes row
@@ -357,17 +386,20 @@ static __device__ __forceinline__ uint above(const Codes &codes, uint t) {
 // codes once with a 16-byte load: the codes, and on the bitmask path the "code > t" masks, are shared by every model
 // of the chunk. Paths:
 //   popcount: per pair, ballots give its rows and the bits of |q| by sign; count and sum q of (pair, code > t),
-//     t = -1..3, are popcounts accumulated once per row block; bins follow by differences.
+//     t = -1 .. BINS - 2, are popcounts accumulated once per row block; bins follow by differences.
 //   per row: for each row (unrolled) and entry, the word is read as a broadcast and each lane adds q * 2^16 + 1 to
 //     its (pair, bin) counter: sum q high, count low, exact while rows_per_group * half_bins <= 32767.
 // Counters are lane-minor in shared memory (no atomics, no bank conflicts); lanes finally add their non-zero sums and
 // counts to the device histogram with integer atomics. Grid: (feature groups, row groups, chunks). Shared memory:
-// max_pairs * (10 or 5) * 32 counters, then max_pairs * 32 words. Columns must be 16-byte aligned, with 16 bytes
+// max_pairs * (2 BINS or BINS) * 32 counters, then max_pairs * 32 words. Columns must be 16-byte aligned, with 16 bytes
 // readable past the last row.
-extern "C" __global__ void histograms_obfuscated(const int *columns, const int *offsets, const uchar *packed,
-                                                 const uchar *bag, const uchar *node, const schar *q, const int *slots,
-                                                 const int *slot_base, const Entry *entries, const uint *chunk_start,
-                                                 int *hist, ObfuscatedParams p) {
+template <uint BINS>
+static __device__ __forceinline__ void histograms_obfuscated_body(const int *columns, const int *offsets,
+                                                                  const uchar *packed, const uchar *bag,
+                                                                  const uchar *node, const schar *q, const int *slots,
+                                                                  const int *slot_base, const Entry *entries,
+                                                                  const uint *chunk_start, int *hist,
+                                                                  ObfuscatedParams p) {
   __shared__ Entry chunk[MAX_ENTRIES];
   uint lane = threadIdx.x;
   uint feature = blockIdx.x * LANES + lane;
@@ -379,7 +411,7 @@ extern "C" __global__ void histograms_obfuscated(const int *columns, const int *
   __syncwarp();
   Entry last = chunk[n_entries - 1];
   uint n_pairs = last.pair_base + (last.end_slot - last.first_slot);
-  uint per_pair = p.popcount != 0 ? OBFUSCATED_BINS * 2 : OBFUSCATED_BINS;
+  uint per_pair = p.popcount != 0 ? BINS * 2 : BINS;
   int *words = local + p.max_pairs * per_pair * LANES;
   for (uint k = 0; k < n_pairs * per_pair; ++k) {
     local[k * LANES + lane] = 0;
@@ -421,7 +453,8 @@ extern "C" __global__ void histograms_obfuscated(const int *columns, const int *
     }
     Codes codes = load_codes(column, block, active);
     if (p.popcount != 0) {
-      uint gt[OBFUSCATED_BINS] = {0xFFFFFFFFu, above(codes, 0), above(codes, 1), above(codes, 2), above(codes, 3)};
+      uint gt[BINS];
+      code_masks<BINS>(codes, gt);
       for (uint e = 0; e < n_entries; ++e) {
         int word = e == 0 ? word0 : words[e * LANES + lane];
         int value = (word & 255) - 128;
@@ -433,14 +466,14 @@ extern "C" __global__ void histograms_obfuscated(const int *columns, const int *
           if (rows == 0) {
             continue;
           }
-          int *counters = local + pair * (OBFUSCATED_BINS * 2) * LANES + lane;
-          for (uint t = 0; t < OBFUSCATED_BINS; ++t) {
+          int *counters = local + pair * (BINS * 2) * LANES + lane;
+          for (uint t = 0; t < BINS; ++t) {
             counters[(2 * t) * LANES] += __popc(gt[t] & rows);
           }
           for (uint b = 0; b < p.q_bits; ++b) {
             uint positive = __ballot_sync(WARP, here && value > 0 && ((magnitude >> b) & 1u) != 0);
             uint negative = __ballot_sync(WARP, here && value < 0 && ((magnitude >> b) & 1u) != 0);
-            for (uint t = 0; t < OBFUSCATED_BINS; ++t) {
+            for (uint t = 0; t < BINS; ++t) {
               counters[(2 * t + 1) * LANES] += (__popc(gt[t] & positive) - __popc(gt[t] & negative)) * (1 << b);
             }
           }
@@ -451,7 +484,7 @@ extern "C" __global__ void histograms_obfuscated(const int *columns, const int *
       for (uint t = 0; t < 32; ++t) {
         int w = __shfl_sync(WARP, word0, t);
         if (w >= 0) {
-          local[(uint(w >> 8) * OBFUSCATED_BINS + code_of(codes, t)) * LANES + lane] += ((w & 255) - 128) * 65536 + 1;
+          local[(uint(w >> 8) * BINS + code_of(codes, t)) * LANES + lane] += ((w & 255) - 128) * 65536 + 1;
         }
       }
     } else {
@@ -461,7 +494,7 @@ extern "C" __global__ void histograms_obfuscated(const int *columns, const int *
         for (uint e = 0; e < n_entries; ++e) {
           int w = words[e * LANES + t];
           if (w >= 0) {
-            local[(uint(w >> 8) * OBFUSCATED_BINS + bin) * LANES + lane] += ((w & 255) - 128) * 65536 + 1;
+            local[(uint(w >> 8) * BINS + bin) * LANES + lane] += ((w & 255) - 128) * 65536 + 1;
           }
         }
       }
@@ -477,17 +510,17 @@ extern "C" __global__ void histograms_obfuscated(const int *columns, const int *
     Entry entry = chunk[e];
     for (uint s = entry.first_slot; s < entry.end_slot; ++s) {
       uint pair = entry.pair_base + s - entry.first_slot;
-      for (uint b = 0; b < OBFUSCATED_BINS; ++b) {
+      for (uint b = 0; b < BINS; ++b) {
         int count;
         int sum;
         if (p.popcount != 0) {
-          int *counters = local + pair * (OBFUSCATED_BINS * 2) * LANES + lane;
-          int above_count = b + 1 < OBFUSCATED_BINS ? counters[(2 * (b + 1)) * LANES] : 0;
-          int above_sum = b + 1 < OBFUSCATED_BINS ? counters[(2 * (b + 1) + 1) * LANES] : 0;
+          int *counters = local + pair * (BINS * 2) * LANES + lane;
+          int above_count = b + 1 < BINS ? counters[(2 * (b + 1)) * LANES] : 0;
+          int above_sum = b + 1 < BINS ? counters[(2 * (b + 1) + 1) * LANES] : 0;
           count = counters[(2 * b) * LANES] - above_count;
           sum = counters[(2 * b + 1) * LANES] - above_sum;
         } else {
-          int packed_counter = local[(pair * OBFUSCATED_BINS + b) * LANES + lane];
+          int packed_counter = local[(pair * BINS + b) * LANES + lane];
           count = packed_counter & 0xFFFF;
           sum = (packed_counter - count) >> 16;
         }
@@ -499,6 +532,28 @@ extern "C" __global__ void histograms_obfuscated(const int *columns, const int *
       }
     }
   }
+}
+
+extern "C" __global__ void histograms_obfuscated(const int *columns, const int *offsets, const uchar *packed,
+                                                 const uchar *bag, const uchar *node, const schar *q, const int *slots,
+                                                 const int *slot_base, const Entry *entries, const uint *chunk_start,
+                                                 int *hist, ObfuscatedParams p) {
+  histograms_obfuscated_body<5>(columns, offsets, packed, bag, node, q, slots, slot_base, entries, chunk_start, hist,
+                                p);
+}
+extern "C" __global__ void histograms_obfuscated_8(const int *columns, const int *offsets, const uchar *packed,
+                                                   const uchar *bag, const uchar *node, const schar *q,
+                                                   const int *slots, const int *slot_base, const Entry *entries,
+                                                   const uint *chunk_start, int *hist, ObfuscatedParams p) {
+  histograms_obfuscated_body<8>(columns, offsets, packed, bag, node, q, slots, slot_base, entries, chunk_start, hist,
+                                p);
+}
+extern "C" __global__ void histograms_obfuscated_16(const int *columns, const int *offsets, const uchar *packed,
+                                                    const uchar *bag, const uchar *node, const schar *q,
+                                                    const int *slots, const int *slot_base, const Entry *entries,
+                                                    const uint *chunk_start, int *hist, ObfuscatedParams p) {
+  histograms_obfuscated_body<16>(columns, offsets, packed, bag, node, q, slots, slot_base, entries, chunk_start, hist,
+                                 p);
 }
 
 struct SingleObfuscatedParams {
@@ -521,8 +576,8 @@ struct SingleObfuscatedParams {
 // 32 codes with one 16-byte load (two rows per byte). A row block with no selected row is skipped (one vote). Two
 // accumulation paths, chosen by the host:
 //   popcount (few slots, levels 0-3): per slot, ballots give the block's rows of that slot and the bits of |q| by
-//     sign; per lane, `above` gives the rows whose code is > t. Count and sum q of (slot, code > t), t = -1..3, are
-//     popcounts, accumulated once per row block. Bins follow by differences: bin b = (> b-1) - (> b).
+//     sign; per lane, `above` gives the rows whose code is > t. Count and sum q of (slot, code > t), t = -1 .. BINS -
+//     2, are popcounts, accumulated once per row block. Bins follow by differences: bin b = (> b-1) - (> b).
 //   per row (many slots): for each of the 32 rows (unrolled) the word is broadcast with a shuffle and each lane adds
 //     q * 2^16 + 1 to its own (slot, bin) counter, sum q in the high and the count in the low 16 bits, exact while
 //     rows_per_group * half_bins <= 32767 (the host guarantees it).
@@ -530,16 +585,19 @@ struct SingleObfuscatedParams {
 // counts to the device histogram (integer atomics, so the order does not matter). Grid: (feature groups, row groups,
 // slot chunks); shared memory sized by the host. Columns must be 16-byte aligned, with 16 bytes readable past the
 // last row.
-extern "C" __global__ void histograms_obfuscated_one(const int *columns, const int *offsets, const uchar *packed,
-                                                     const uchar *bag, const uchar *node, const schar *q,
-                                                     const int *slots, int *hist, SingleObfuscatedParams p) {
+template <uint BINS>
+static __device__ __forceinline__ void histograms_obfuscated_one_body(const int *columns, const int *offsets,
+                                                                      const uchar *packed, const uchar *bag,
+                                                                      const uchar *node, const schar *q,
+                                                                      const int *slots, int *hist,
+                                                                      SingleObfuscatedParams p) {
   uint lane = threadIdx.x;
   uint feature = blockIdx.x * LANES + lane;
   uint first_slot = blockIdx.z * p.slots_per_chunk;
   uint end_slot = smaller(first_slot + p.slots_per_chunk, p.n_slots);
   uint n_local = end_slot - first_slot;
-  // popcount: (slot, t + 1 for t = -1..3, {count, sum}); per row: (slot, bin) packed
-  uint span = p.popcount != 0 ? n_local * (OBFUSCATED_BINS * 2) : n_local * OBFUSCATED_BINS;
+  // popcount: (slot, t + 1 for t = -1 .. BINS - 2, {count, sum}); per row: (slot, bin) packed
+  uint span = p.popcount != 0 ? n_local * (BINS * 2) : n_local * BINS;
   for (uint k = 0; k < span; ++k) {
     local[k * LANES + lane] = 0;
   }
@@ -564,7 +622,8 @@ extern "C" __global__ void histograms_obfuscated_one(const int *columns, const i
     }
     Codes codes = load_codes(column, block, active);
     if (p.popcount != 0) {
-      uint gt[OBFUSCATED_BINS] = {0xFFFFFFFFu, above(codes, 0), above(codes, 1), above(codes, 2), above(codes, 3)};
+      uint gt[BINS];
+      code_masks<BINS>(codes, gt);
       int value = (word & 255) - 128;
       uint magnitude = uint(value < 0 ? -value : value);
       for (uint s = 0; s < n_local; ++s) {
@@ -573,14 +632,14 @@ extern "C" __global__ void histograms_obfuscated_one(const int *columns, const i
         if (rows == 0) {
           continue;
         }
-        int *counters = local + s * (OBFUSCATED_BINS * 2) * LANES + lane;
-        for (uint t = 0; t < OBFUSCATED_BINS; ++t) {
+        int *counters = local + s * (BINS * 2) * LANES + lane;
+        for (uint t = 0; t < BINS; ++t) {
           counters[(2 * t) * LANES] += __popc(gt[t] & rows);
         }
         for (uint b = 0; b < p.q_bits; ++b) {
           uint positive = __ballot_sync(WARP, here && value > 0 && ((magnitude >> b) & 1u) != 0);
           uint negative = __ballot_sync(WARP, here && value < 0 && ((magnitude >> b) & 1u) != 0);
-          for (uint t = 0; t < OBFUSCATED_BINS; ++t) {
+          for (uint t = 0; t < BINS; ++t) {
             counters[(2 * t + 1) * LANES] += (__popc(gt[t] & positive) - __popc(gt[t] & negative)) * (1 << b);
           }
         }
@@ -591,7 +650,7 @@ extern "C" __global__ void histograms_obfuscated_one(const int *columns, const i
     for (uint t = 0; t < 32; ++t) {
       int w = __shfl_sync(WARP, word, t);
       if (w >= 0) {
-        local[(uint(w >> 8) * OBFUSCATED_BINS + code_of(codes, t)) * LANES + lane] += ((w & 255) - 128) * 65536 + 1;
+        local[(uint(w >> 8) * BINS + code_of(codes, t)) * LANES + lane] += ((w & 255) - 128) * 65536 + 1;
       }
     }
   }
@@ -599,17 +658,17 @@ extern "C" __global__ void histograms_obfuscated_one(const int *columns, const i
     return;
   }
   for (uint s = 0; s < n_local; ++s) {
-    for (uint b = 0; b < OBFUSCATED_BINS; ++b) {
+    for (uint b = 0; b < BINS; ++b) {
       int count;
       int sum;
       if (p.popcount != 0) {
-        int *counters = local + s * (OBFUSCATED_BINS * 2) * LANES + lane;
-        int above_count = b + 1 < OBFUSCATED_BINS ? counters[(2 * (b + 1)) * LANES] : 0;
-        int above_sum = b + 1 < OBFUSCATED_BINS ? counters[(2 * (b + 1) + 1) * LANES] : 0;
+        int *counters = local + s * (BINS * 2) * LANES + lane;
+        int above_count = b + 1 < BINS ? counters[(2 * (b + 1)) * LANES] : 0;
+        int above_sum = b + 1 < BINS ? counters[(2 * (b + 1) + 1) * LANES] : 0;
         count = counters[(2 * b) * LANES] - above_count;
         sum = counters[(2 * b + 1) * LANES] - above_sum;
       } else {
-        int packed_counter = local[(s * OBFUSCATED_BINS + b) * LANES + lane];
+        int packed_counter = local[(s * BINS + b) * LANES + lane];
         count = packed_counter & 0xFFFF;
         sum = (packed_counter - count) >> 16;
       }
@@ -620,6 +679,22 @@ extern "C" __global__ void histograms_obfuscated_one(const int *columns, const i
       }
     }
   }
+}
+
+extern "C" __global__ void histograms_obfuscated_one(const int *columns, const int *offsets, const uchar *packed,
+                                                     const uchar *bag, const uchar *node, const schar *q,
+                                                     const int *slots, int *hist, SingleObfuscatedParams p) {
+  histograms_obfuscated_one_body<5>(columns, offsets, packed, bag, node, q, slots, hist, p);
+}
+extern "C" __global__ void histograms_obfuscated_one_8(const int *columns, const int *offsets, const uchar *packed,
+                                                       const uchar *bag, const uchar *node, const schar *q,
+                                                       const int *slots, int *hist, SingleObfuscatedParams p) {
+  histograms_obfuscated_one_body<8>(columns, offsets, packed, bag, node, q, slots, hist, p);
+}
+extern "C" __global__ void histograms_obfuscated_one_16(const int *columns, const int *offsets, const uchar *packed,
+                                                        const uchar *bag, const uchar *node, const schar *q,
+                                                        const int *slots, int *hist, SingleObfuscatedParams p) {
+  histograms_obfuscated_one_body<16>(columns, offsets, packed, bag, node, q, slots, hist, p);
 }
 
 struct PartitionParams {
@@ -916,9 +991,11 @@ extern "C" __global__ void row_slots(const uchar *bag, const uchar *node, const 
 // the words they need by a shuffle, so one 64-bit add updates four fields. Exact while
 // rows_per_group * 2 * half_bins <= 65535 (the host guarantees it); a sum of q is its field minus half_bins * count.
 // Every target chunk unbiases with its own count; the first writes the count. Grid: (slot chunks x target chunks,
-// target chunk fastest; feature groups; row groups). Shared memory: slots_per_chunk * 5 * words * 32 64-bit words.
-extern "C" __global__ void histograms_multi(const int *columns, const int *offsets, const uchar *packed,
-                                            const schar *row_slot, const schar *q, int *hist, MultiParams p) {
+// target chunk fastest; feature groups; row groups). Shared memory: slots_per_chunk * BINS * words * 32 64-bit words.
+template <uint BINS>
+static __device__ __forceinline__ void histograms_multi_body(const int *columns, const int *offsets,
+                                                             const uchar *packed, const schar *row_slot, const schar *q,
+                                                             int *hist, MultiParams p) {
   uint lane = threadIdx.x;
   uint target_chunk = blockIdx.x % p.target_chunks;
   uint t_lo = target_chunk * p.targets_per_chunk;
@@ -927,7 +1004,7 @@ extern "C" __global__ void histograms_multi(const int *columns, const int *offse
   uint feature = blockIdx.y * LANES + lane;
   uint first_slot = (blockIdx.x / p.target_chunks) * p.slots_per_chunk;
   uint end_slot = smaller(first_slot + p.slots_per_chunk, p.n_slots);
-  uint span = (end_slot - first_slot) * OBFUSCATED_BINS * words;
+  uint span = (end_slot - first_slot) * BINS * words;
   for (uint c = 0; c < span; ++c) {
     local_wide[c * LANES + lane] = 0;
   }
@@ -969,7 +1046,7 @@ extern "C" __global__ void histograms_multi(const int *columns, const int *offse
       uint t = uint(__ffs(int(present))) - 1u;
       present &= present - 1;
       int s = __shfl_sync(WARP, slot, t);
-      ulong *base = local_wide + ((uint(s) * OBFUSCATED_BINS + code_of(codes, t)) * words) * LANES + lane;
+      ulong *base = local_wide + ((uint(s) * BINS + code_of(codes, t)) * words) * LANES + lane;
       base[0] += __shfl_sync(WARP, w0, t);  // inactive lanes write their own unused counters (no divergence
       if (words > 1) {                      // around shuffles)
         base[LANES] += __shfl_sync(WARP, w1, t);
@@ -986,8 +1063,8 @@ extern "C" __global__ void histograms_multi(const int *columns, const int *offse
     return;
   }
   for (uint s = 0; s < end_slot - first_slot; ++s) {
-    for (uint b = 0; b < OBFUSCATED_BINS; ++b) {
-      ulong *base = local_wide + ((s * OBFUSCATED_BINS + b) * words) * LANES + lane;
+    for (uint b = 0; b < BINS; ++b) {
+      ulong *base = local_wide + ((s * BINS + b) * words) * LANES + lane;
       int count = int((base[(kc / 4) * LANES] >> (16 * (kc % 4))) & 0xFFFFull);
       if (count == 0) {
         continue;
@@ -1002,4 +1079,17 @@ extern "C" __global__ void histograms_multi(const int *columns, const int *offse
       }
     }
   }
+}
+
+extern "C" __global__ void histograms_multi(const int *columns, const int *offsets, const uchar *packed,
+                                            const schar *row_slot, const schar *q, int *hist, MultiParams p) {
+  histograms_multi_body<5>(columns, offsets, packed, row_slot, q, hist, p);
+}
+extern "C" __global__ void histograms_multi_8(const int *columns, const int *offsets, const uchar *packed,
+                                              const schar *row_slot, const schar *q, int *hist, MultiParams p) {
+  histograms_multi_body<8>(columns, offsets, packed, row_slot, q, hist, p);
+}
+extern "C" __global__ void histograms_multi_16(const int *columns, const int *offsets, const uchar *packed,
+                                               const schar *row_slot, const schar *q, int *hist, MultiParams p) {
+  histograms_multi_body<16>(columns, offsets, packed, row_slot, q, hist, p);
 }

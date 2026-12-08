@@ -45,6 +45,7 @@ column is numeric unless named as codes or categorical; nothing is chosen from t
 import idun
 
 data = idun.Dataset(X, y, categorical=["sector"], codes=["era_bucket"])  # names, or positions for an array
+septiles = idun.Dataset(X7, y, codes=["a", "b"], code_levels=7)  # codes 0..6
 test = data.transform(X_test)  # the same edges and levels; an unseen level raises
 part = data.subset(slice(0, 1000))  # rows, as a slice or indices
 ```
@@ -52,12 +53,16 @@ part = data.subset(slice(0, 1000))  # rows, as a slice or indices
 | kind | storage | rule |
 |---|---|---|
 | numeric | uint8 quantile bins, ≤ `max_bin` (255) plus bin 255 for NaN | edges from `bin_rows` (default: a seeded sample of `subsample_for_bin` rows, 200,000), exactly as the packed cache bins (a test) |
-| codes | 4-bit codes, two rows per byte | integers 0..4, no missing value |
+| codes | 4-bit codes, two rows per byte | integers 0 .. `code_levels` − 1 (`code_levels` 2 to 16, 5 by default), no missing value |
 | categorical | uint8 code per row over the sorted levels (as text) | at most 64 levels, no missing value |
 
 Attributes: `columns` (the input's order), `feature_names` (numeric, then codes, then categorical),
-`named_features`, `obfuscated_features` (the codes), `categorical_features`, `categories`, `binning` (an id of the
-edges and levels: a model refuses data binned another way), `n_rows`, `n_features`, and `BinnedData`'s arrays.
+`named_features`, `obfuscated_features` (the codes), `categorical_features`, `categories`, `code_levels`, `binning` (an
+id of the edges, levels and, when not 5, the code levels: a model refuses data binned another way), `n_rows`,
+`n_features`, and `BinnedData`'s arrays. `spec()` holds `code_levels` when it is not 5. The histogram of a code has
+5, 8 or 16 cells (the narrowest that holds `code_levels`; the GPU kernels are compiled for these); the cells past the
+last level stay empty, so a fit does not depend on the width, but `extra_trees` draws its thresholds over the declared
+levels.
 `y` (optional, numeric) becomes `target` (float32). `max_bin` (2 to 255) and `subsample_for_bin` are LightGBM's
 binning settings: fewer bins coarsen the numeric columns; the histograms keep their cells, so a fit's
 cost does not change, and the split search's empty cells repeat a candidate, which its ties give to the lowest
@@ -117,7 +122,7 @@ model = idun.load("model.idun")
 ```
 
 - Parameters: every `Params` field with its default, except the split method, `categorical_split` (`Params.categorical`),
-  since `categorical` names the categorical columns as in `idun.Dataset`; plus `codes`, `n_seeds` (a seed bag through
+  since `categorical` names the categorical columns as in `idun.Dataset`; plus `codes` and `code_levels` (5), `n_seeds` (a seed bag through
   `train_seeds`, seeds `seed`, `seed + 1`, ...), `backend` (`"metal"` by default; `"cpu"` or `"cuda"` explicitly) and `workers`;
   and the binning of `fit(X, y)`'s table, `max_bin` (255) and `subsample_for_bin` (200,000), `idun.Dataset`'s (a `Dataset`
   passed to `fit` keeps its own).
@@ -401,7 +406,8 @@ The structural interface `train` and `predict` read (`idun.data.PackedDataset` s
 `feature_names`, `named_features`, `obfuscated_features`, `categories` (each categorical column's levels, at most 64),
 `named_n_bins`, `named_edges`, `named_bins` `(n_named, n_rows)`, `obfuscated` `(n_obfuscated, ceil(n_rows/2))`,
 `categorical` `(n_categorical, n_rows)` uint8 codes, `target`. Features are named, then obfuscated, then categorical;
-any kind may have no columns.
+any kind may have no columns. An optional int `code_levels` (2 to 16) gives the codes' level count; without it the
+codes have 5 levels (0..4), as the packed format's do. `BinnedRows` carries it (default 5).
 
 ### `take_rows`, `BinnedRows`
 
@@ -1093,7 +1099,7 @@ takes fitted ones (`surrogates=[...]`; their encoders must agree); computes the 
 `Directions`); appends the rows' projections to the table as numeric columns `tabm_direction_0 .. k-1`, keeping every
 column or, with `keep=N`, the `N` non-categorical columns with the largest sensitivity (categorical columns are always
 kept; `kept_`); fits a `GBMRegressor` (`gbm_`) with the first group of parameters, which are `GBMRegressor`'s own, on
-that table (`categorical` and `codes` name columns of `X`; not among them: the binning settings `max_bin` and
+that table (`categorical` and `codes` name columns of `X`, the codes of `code_levels` levels; not among them: the binning settings `max_bin` and
 `subsample_for_bin`, as JARF bins its front table itself, and `second_order`, `extra_trees` and
 `feature_fraction_bynode`). `predict(X, per_seed=False)` encodes, projects and predicts.
 `save` / `idun.load`: an `idun-model` v2 file with the encoder, the directions, the kept columns and the `GBMRegressor`'s

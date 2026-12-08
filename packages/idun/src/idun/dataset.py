@@ -4,8 +4,8 @@ Columns are of three kinds, each stored the way idun_gbm's kernels read them (`i
 
 - **numeric** (every column not named below): uint8 quantile bins with the packed cache's own rules
   (`idun.data.binning`: edges from a fixed sample of rows, at most 255 bins, NaN in bin 255);
-- **codes** (``codes=[...]``): integer columns with values 0..4 and no missing value, packed two rows per byte (the
-  fastest path of idun_gbm's histograms);
+- **codes** (``codes=[...]``): integer columns with values 0 .. ``code_levels`` − 1 (5 levels by default, at most 16)
+  and no missing value, packed two rows per byte (the fastest path of idun_gbm's histograms);
 - **categorical** (``categorical=[...]``): one uint8 code per row over the column's sorted levels, at most 64 levels
   (a split is a 64-bit mask) and no missing value.
 
@@ -25,7 +25,8 @@ from idun.data import binning
 from idun.data.layout import MAX_NAMED_BINS, pack_nibbles
 
 MAX_CATEGORIES = 64
-CODE_VALUES = 5  # codes are 0..4
+CODE_VALUES = 5  # codes are 0..4 by default (``code_levels``)
+MAX_CODE_LEVELS = 16  # a code is a nibble
 Column = int | str
 
 
@@ -130,13 +131,20 @@ def _missing(values: NDArray[Any]) -> NDArray[np.bool_]:
     return np.zeros(values.shape, bool)
 
 
-def _codes(name: str, values: NDArray[Any]) -> NDArray[np.uint8]:
+def _codes(name: str, values: NDArray[Any], levels: int) -> NDArray[np.uint8]:
     if _missing(values).any():
-        raise ValueError(f"codes column {name!r} has missing values; codes are integers 0..4")
+        raise ValueError(f"codes column {name!r} has missing values; codes are integers 0..{levels - 1}")
     as_int = np.asarray(values).astype(np.int64)
-    if not np.array_equal(as_int, values) or as_int.min(initial=0) < 0 or as_int.max(initial=0) >= CODE_VALUES:
-        raise ValueError(f"codes column {name!r} must hold integers 0..4; bin it as numeric instead")
+    if not np.array_equal(as_int, values) or as_int.min(initial=0) < 0 or as_int.max(initial=0) >= levels:
+        raise ValueError(f"codes column {name!r} must hold integers 0..{levels - 1} (code_levels={levels}); raise "
+                         "code_levels (at most 16) or bin it as numeric instead")  # fmt: skip
     return as_int.astype(np.uint8)
+
+
+def _check_code_levels(levels: Any) -> int:
+    if isinstance(levels, bool) or not isinstance(levels, int | np.integer) or not 2 <= levels <= MAX_CODE_LEVELS:
+        raise ValueError(f"code_levels must be an int from 2 to {MAX_CODE_LEVELS}, got {levels!r}")
+    return int(levels)
 
 
 def _text(values: NDArray[Any]) -> NDArray[np.str_]:
@@ -174,6 +182,8 @@ class Dataset:
         Optional target per row (numeric; it becomes ``target``, float32). Without it ``target`` is zeros.
     categorical, codes
         Columns (names, or positions for an array) of those kinds; every other column is numeric.
+    code_levels
+        The levels of the codes columns, 2 to 16 (5 by default): their values are integers 0 .. ``code_levels`` − 1.
     feature_names
         Column names for a NumPy array (default ``x0``, ``x1``, ...).
     bin_rows
@@ -196,12 +206,14 @@ class Dataset:
         *,
         categorical: Sequence[Column] = (),
         codes: Sequence[Column] = (),
+        code_levels: int = CODE_VALUES,
         feature_names: Sequence[str] | None = None,
         bin_rows: NDArray[np.integer] | None = None,
         seed: int = 0,
         max_bin: int = MAX_NAMED_BINS,
         subsample_for_bin: int = binning.SAMPLE_ROWS,
     ) -> None:
+        _check_code_levels(code_levels)
         if not 2 <= max_bin <= MAX_NAMED_BINS:
             raise ValueError(f"max_bin must be 2 to {MAX_NAMED_BINS}, got {max_bin!r}")
         if subsample_for_bin < 1:
@@ -233,6 +245,7 @@ class Dataset:
             categories=tuple(_levels(n, by_name[n]) for n in cat_names),
             by_name=by_name,
             y=y,
+            code_levels=code_levels,
         )
 
     def _set(
@@ -246,10 +259,12 @@ class Dataset:
         categories: tuple[tuple[str, ...], ...],
         by_name: dict[str, NDArray[Any]],
         y: Any,
+        code_levels: int,
     ) -> None:
         """Fill the binned arrays of ``by_name``'s rows under the given edges and levels."""
         n = self.n_rows = len(next(iter(by_name.values())))
         categories = tuple(categories)
+        self.code_levels = code_levels
         self.named_features = tuple(numeric)
         self.obfuscated_features = tuple(code_names)
         self.categorical_features = tuple(cat_names)
@@ -259,7 +274,7 @@ class Dataset:
         self.categories = categories
         named = [binning.apply_bins(np.asarray(by_name[c], np.float32), edge_rows[i]) for i, c in enumerate(numeric)]
         self.named_bins = np.array(named, np.uint8).reshape(len(numeric), n)
-        codes = np.array([_codes(c, by_name[c]) for c in code_names], np.uint8).reshape(len(code_names), n)
+        codes = np.array([_codes(c, by_name[c], code_levels) for c in code_names], np.uint8).reshape(len(code_names), n)
         self.obfuscated = pack_nibbles(codes)
         cats = [_encode(c, by_name[c], levels) for c, levels in zip(cat_names, categories, strict=True)]
         self.categorical = np.array(cats, np.uint8).reshape(len(cat_names), n)
@@ -271,7 +286,9 @@ class Dataset:
         if not np.isfinite(target).all():
             raise ValueError("y has NaN or infinite values; every target must be finite")
         self.target = target
-        identity = hashlib.sha256(edge_rows.tobytes() + repr((self.feature_names, categories)).encode()).hexdigest()
+        described = (self.feature_names, categories) if code_levels == CODE_VALUES else (self.feature_names, categories,
+                                                                                       code_levels)  # fmt: skip
+        identity = hashlib.sha256(edge_rows.tobytes() + repr(described).encode()).hexdigest()
         self.binning = f"dataset:{identity[:16]}"  # a model refuses data binned another way
 
     def transform(self, X: Any, y: Any = None) -> Self:  # noqa: N803 - scikit-learn's name
@@ -293,6 +310,7 @@ class Dataset:
             categories=self.categories,
             by_name={c: columns[c] for c in self.columns},
             y=y,
+            code_levels=self.code_levels,
         )
         return out
 
@@ -310,10 +328,16 @@ class Dataset:
         return out
 
     def spec(self) -> dict[str, Any]:
-        """Return the binning without the rows (JSON-safe; the edges are `named_edges`), for `from_spec`."""
-        return {"columns": list(self.columns), "numeric": list(self.named_features),
+        """Return the binning without the rows (JSON-safe; the edges are `named_edges`), for `from_spec`.
+
+        ``code_levels`` is there only when it is not the default 5, so 5-level specs are those of earlier versions.
+        """
+        spec = {"columns": list(self.columns), "numeric": list(self.named_features),
                 "codes": list(self.obfuscated_features), "categorical": list(self.categorical_features),
                 "named_n_bins": list(self.named_n_bins), "categories": [list(c) for c in self.categories]}  # fmt: skip
+        if self.code_levels != CODE_VALUES:
+            spec["code_levels"] = self.code_levels
+        return spec
 
     @classmethod
     def from_spec(cls, spec: dict[str, Any], named_edges: NDArray[np.float32]) -> Self:
@@ -329,6 +353,7 @@ class Dataset:
             categories=tuple(tuple(c) for c in spec["categories"]),
             by_name={c: np.zeros(0) for c in out.columns},
             y=None,
+            code_levels=_check_code_levels(spec.get("code_levels", CODE_VALUES)),
         )
         return out
 

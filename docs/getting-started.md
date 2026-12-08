@@ -6,7 +6,7 @@
 pip install idun
 ```
 
-Python 3.12 to 3.14. What you get depends on the platform:
+Python 3.11 to 3.14 (the TPU backend, through JAX 0.12, 3.12 or newer). What you get depends on the platform:
 
 | platform | wheel | backends |
 |---|---|---|

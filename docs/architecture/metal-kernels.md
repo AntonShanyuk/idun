@@ -33,6 +33,12 @@ its measurements.
 | `predict_trees` | rows | packed columns, tree arrays | float32 sums |
 | `predict_nodes` | rows | packed columns, node-list tree arrays | float32 sums (leaf-wise trees) |
 
+The histogram kernels of codes (`histograms_obfuscated`, `histograms_obfuscated_one`, `histograms_multi`) are templates
+over a code's histogram cells, instantiated for 5 (their plain names), 8 and 16 (`_8`, `_16`); codes of `code_levels`
+levels use the narrowest that holds them, and the cells past the last level stay empty. The bitmask path's "code > t"
+masks come from `above` in the five-cell kernels (codes 0..4) and from `above_wide`, which compares each nibble by a
+carry into its fifth bit, in the wider ones. The sums are integers, so the widths give the same bits.
+
 ## 3. Command structure per tree
 
 ```

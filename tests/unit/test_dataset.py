@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -106,6 +107,12 @@ def test_transform_and_subset_reuse_the_binning() -> None:
         ({"codes": [1], "categorical": [1]}, "both categorical and codes"),
         ({"codes": [0]}, "missing values"),
         ({"codes": [3]}, "integers 0..4"),
+        ({"codes": [3], "code_levels": 16}, "integers 0..15"),
+        ({"codes": [1], "code_levels": 4}, r"integers 0..3 \(code_levels=4\)"),
+        ({"codes": [1], "code_levels": 1}, "code_levels must be an int from 2 to 16"),
+        ({"codes": [1], "code_levels": 17}, "code_levels must be an int from 2 to 16"),
+        ({"codes": [1], "code_levels": 7.0}, "code_levels must be an int from 2 to 16"),
+        ({"codes": [1], "code_levels": True}, "code_levels must be an int from 2 to 16"),
         ({"categorical": [0]}, "missing values"),
     ],
 )
@@ -113,6 +120,49 @@ def test_columns_that_do_not_fit_their_kind_fail_loudly(kwargs: dict[str, Any], 
     x, y = table()
     with pytest.raises(ValueError, match=message):
         Dataset(x, y, **kwargs)
+
+
+def septiles(n: int = 600, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """Two columns of seven levels (0..6) beside a numeric one; the target follows the first."""
+    rng = np.random.default_rng(seed)
+    x = np.column_stack([rng.integers(0, 7, n), rng.integers(0, 7, n), rng.normal(size=n)]).astype(np.float64)
+    y = (x[:, 0] / 6 + 0.3 * (x[:, 1] > 3) + rng.normal(0, 0.1, n)).astype(np.float32)
+    return x, y
+
+
+def test_code_levels_widen_the_codes_and_travel_with_the_binning() -> None:
+    x, y = septiles()
+    data = Dataset(x, y, codes=[0, 1], code_levels=7)
+    assert data.code_levels == 7
+    layout = FeatureLayout.of(data)
+    assert layout.code_levels == 7
+    assert layout.code_width == 8
+    assert list(layout.real_bins[layout.kind == OBFUSCATED]) == [7, 7]
+    assert list(layout.hist_bins[layout.kind == OBFUSCATED]) == [8, 8]
+    codes = (data.obfuscated[:, np.arange(600) >> 1] >> ((np.arange(600) & 1) << 2).astype(np.uint8)) & 15
+    np.testing.assert_array_equal(codes, x[:, :2].T.astype(np.uint8))
+    assert data.transform(x[:50]).code_levels == data.subset(slice(0, 50)).code_levels == 7
+    assert data.transform(x[:50]).binning == data.binning
+    spec = data.spec()
+    assert spec["code_levels"] == 7
+    again = Dataset.from_spec(spec, data.named_edges)
+    assert again.code_levels == 7
+    assert again.binning == data.binning
+    five = table()
+    assert "code_levels" not in Dataset(*five, codes=[1]).spec()
+    with pytest.raises(ValueError, match="code_levels must be an int"):
+        Dataset.from_spec({**spec, "code_levels": 20}, data.named_edges)
+
+
+def test_the_binning_id_names_the_code_levels_unless_five() -> None:
+    x, y = table()
+    default, five = Dataset(x, y, codes=[1]), Dataset(x, y, codes=[1], code_levels=5)
+    seven, eight = Dataset(x, y, codes=[1], code_levels=7), Dataset(x, y, codes=[1], code_levels=8)
+    assert default.binning == five.binning
+    assert len({five.binning, seven.binning, eight.binning}) == 3
+    # the identity of five-level data is the one earlier versions computed: the edges, the names and the categories
+    expected = hashlib.sha256(default.named_edges.tobytes() + repr((default.feature_names, ())).encode()).hexdigest()
+    assert default.binning == f"dataset:{expected[:16]}"
 
 
 def test_shapes_and_level_counts_fail_loudly() -> None:
@@ -195,6 +245,34 @@ def test_idun_gbm_trains_on_a_dataset_and_predicts_new_rows(backend: str) -> Non
     np.testing.assert_array_equal(cpu.forest.leaf_value, model.forest.leaf_value)
     with pytest.raises(ValueError, match="binning"):
         model.predict(Dataset(x[600:], codes=[1], categorical=[2]), rows=slice(0, 200), backend=backend)
+
+
+@pytest.mark.parametrize("backend", ["cpu", pytest.param("metal", marks=pytest.mark.metal)])
+def test_idun_gbm_trains_on_septiles_as_codes(backend: str) -> None:
+    x, y = septiles(900, seed=3)
+    data = Dataset(x[:700], y[:700], codes=[0, 1], code_levels=7)
+    params = gbm.Params(num_trees=8, max_depth=3, max_leaves=8, min_data_in_leaf=10, seed=2)
+    model = gbm.train(params, data, rows=slice(0, 700), backend=backend)
+    pred = model.predict(data.transform(x[700:]), rows=slice(0, 200), backend=backend)
+    assert np.corrcoef(pred, y[700:])[0, 1] > 0.7
+    split = model.forest.kind != 0
+    assert (model.forest.threshold[split & (model.forest.feature == 1)] > 4).any()  # a split above five levels' top
+    cpu = gbm.train(params, data, rows=slice(0, 700), backend="cpu")
+    np.testing.assert_array_equal(cpu.forest.leaf_value, model.forest.leaf_value)
+
+
+@pytest.mark.parametrize("backend", ["cpu", pytest.param("metal", marks=pytest.mark.metal)])
+def test_a_fit_does_not_depend_on_code_levels_above_the_values(backend: str) -> None:
+    """Codes 0..4 declared with 5, 6, 8, 9 or 16 levels: every fit is the same (the cells past the values stay empty;
+    without extra_trees, whose thresholds are drawn over the declared levels)."""
+    x, y = table(700)
+    params = gbm.Params(num_trees=6, max_depth=4, max_leaves=12, min_data_in_leaf=1, bagging_fraction=0.8,
+                        bagging_freq=1, feature_fraction=0.8, seed=5)  # fmt: skip
+    fits = [gbm.train(params, Dataset(x, y, codes=[1, 2], code_levels=levels), rows=slice(0, 700), backend=backend)
+            for levels in (5, 6, 8, 9, 16)]  # fmt: skip
+    for fit in fits[1:]:
+        for name in ("kind", "feature", "threshold", "leaf_value", "leaf_count"):
+            np.testing.assert_array_equal(getattr(fit.forest, name), getattr(fits[0].forest, name), err_msg=name)
 
 
 def test_max_bin_and_subsample_for_bin_set_the_numeric_edges() -> None:

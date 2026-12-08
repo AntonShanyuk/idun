@@ -4,6 +4,10 @@
 // produce identical bits (docs/architecture/determinism.md). Rules: integer atomics only; floats only in per-row
 // `+`, `*` and `rint` (the runtime prepends `#pragma METAL fp contract(off)`); draws from the row's absolute index;
 // one params struct per kernel, mirrored by a ctypes.Structure in idun/gbm/backends/device.py.
+//
+// The kernels of codes (histograms_obfuscated, histograms_obfuscated_one, histograms_multi) are templates over BINS,
+// a code's histogram cells: instantiated for 5 (the plain names), 8 and 16 (`_8`, `_16`); codes of L levels use the
+// narrowest that holds L (idun/gbm/features.py, code_width), the cells from L on stay empty.
 
 #include <metal_stdlib>
 using namespace metal;
@@ -13,7 +17,6 @@ constant constexpr uint CATEGORICAL = 2;
 constant constexpr uint MISSING_BIN = 255;
 constant constexpr uint MAX_LEAVES = 256;
 constant constexpr uint LANES = 32;
-constant constexpr uint OBFUSCATED_BINS = 5;
 constant constexpr uint MAX_ENTRIES = 16;  // entries per chunk: at most one per (model, slot) pair
 
 // lowbias32 (Chris Wellons, public domain): idun.rng.
@@ -308,6 +311,34 @@ inline uint above(uint4 codes, uint t) {
   return mask;
 }
 
+// Rows of a 32-row block whose code is > t, t = 0..14 (any nibble): bit j = row j. Each byte's two nibbles are
+// compared apart: a nibble v plus 15 - t carries into bit 4 iff v > t, and a byte never carries into the next.
+inline uint above_wide(uint4 codes, uint t) {
+  uint bias = (15u - t) * 0x01010101u;
+  uint mask = 0;
+  for (uint w = 0; w < 4; ++w) {
+    uint x = codes[w];
+    uint even = (((x & 0x0F0F0F0Fu) + bias) >> 4) & 0x01010101u;        // row 2i at bit 8i
+    uint odd = ((((x >> 4) & 0x0F0F0F0Fu) + bias) >> 4) & 0x01010101u;  // row 2i + 1 at bit 8i
+    uint hit = even | (odd << 4);                                       // one bit per nibble, at 4k, as `above`
+    hit = (hit | (hit >> 3)) & 0x03030303u;
+    hit = (hit | (hit >> 6)) & 0x000F000Fu;
+    hit = (hit | (hit >> 12)) & 0x000000FFu;
+    mask |= hit << (8 * w);
+  }
+  return mask;
+}
+
+// The "code > t" masks of a block, t = -1 .. BINS - 2: `above` for the five-cell kernels (codes 0..4), `above_wide`
+// for the wider ones.
+template <uint BINS>
+inline void code_masks(uint4 codes, thread uint *gt) {
+  gt[0] = 0xFFFFFFFFu;
+  for (uint t = 1; t < BINS; ++t) {
+    gt[t] = BINS == 5 ? above(codes, t - 1) : above_wide(codes, t - 1);
+  }
+}
+
 // Histograms of obfuscated features for K models, one feature per SIMD lane ("lane owns column"). A threadgroup is
 // one SIMD group: its 32 lanes take 32 sampled features and walk the same rows in 32-row blocks aligned on absolute
 // rows, for every (model, slot) pair of one chunk (`entries` [chunk_start[c], chunk_start[c + 1])). Per block, lane j
@@ -315,23 +346,24 @@ inline uint above(uint4 codes, uint t) {
 // feature's 32 codes once with a 16-byte load: the codes, and on the bitmask path the "code > t" masks, are shared by
 // every model of the chunk. Paths:
 //   popcount: per pair, ballots give its rows and the bits of |q| by sign; count and sum q of (pair, code > t),
-//     t = -1..3, are popcounts accumulated once per block; bins follow by differences.
+//     t = -1 .. BINS - 2, are popcounts accumulated once per block; bins follow by differences.
 //   per row: for each row (unrolled) and entry, the word is read as a broadcast and each lane adds q * 2^16 + 1 to
 //     its (pair, bin) counter: sum q high, count low, exact while rows_per_group * half_bins <= 32767.
 // Counters are lane-minor in threadgroup memory (no atomics, no bank conflicts); lanes finally add their non-zero sums
 // and counts to the device histogram with integer atomics. Grid: (feature groups, row groups, chunks). Threadgroup
-// memory: max_pairs * (10 or 5) * 32 counters, then max_pairs * 32 words. Columns must be 16-byte aligned, with 16
-// bytes readable past the last row.
-kernel void histograms_obfuscated(device const int *columns [[buffer(0)]], device const int *offsets [[buffer(1)]],
-                                  device const uchar *packed [[buffer(2)]], device const uchar *bag [[buffer(3)]],
-                                  device const uchar *node [[buffer(4)]], device const char *q [[buffer(5)]],
-                                  device const int *slots [[buffer(6)]], device const int *slot_base [[buffer(7)]],
-                                  device const Entry *entries [[buffer(8)]],
-                                  device const uint *chunk_start [[buffer(9)]], device atomic_int *hist [[buffer(10)]],
-                                  constant ObfuscatedParams &p [[buffer(11)]],
-                                  threadgroup int *local [[threadgroup(0)]],
-                                  uint3 group [[threadgroup_position_in_grid]],
-                                  uint lane [[thread_index_in_threadgroup]]) {
+// memory: max_pairs * (2 BINS or BINS) * 32 counters, then max_pairs * 32 words. Columns must be 16-byte aligned, with
+// 16 bytes readable past the last row.
+#define HISTOGRAMS_OBFUSCATED_ARGS                                                             \
+  device const int *columns [[buffer(0)]], device const int *offsets [[buffer(1)]],            \
+      device const uchar *packed [[buffer(2)]], device const uchar *bag [[buffer(3)]],         \
+      device const uchar *node [[buffer(4)]], device const char *q [[buffer(5)]],              \
+      device const int *slots [[buffer(6)]], device const int *slot_base [[buffer(7)]],        \
+      device const Entry *entries [[buffer(8)]], device const uint *chunk_start [[buffer(9)]], \
+      device atomic_int *hist [[buffer(10)]], constant ObfuscatedParams &p [[buffer(11)]],     \
+      threadgroup int *local [[threadgroup(0)]], uint3 group [[threadgroup_position_in_grid]], \
+      uint lane [[thread_index_in_threadgroup]]
+template <uint BINS>
+kernel void histograms_obfuscated(HISTOGRAMS_OBFUSCATED_ARGS) {
   threadgroup Entry chunk[MAX_ENTRIES];
   uint feature = group.x * LANES + lane;
   uint first_entry = chunk_start[group.z];
@@ -342,7 +374,7 @@ kernel void histograms_obfuscated(device const int *columns [[buffer(0)]], devic
   simdgroup_barrier(mem_flags::mem_threadgroup);
   Entry last = chunk[n_entries - 1];
   uint n_pairs = last.pair_base + (last.end_slot - last.first_slot);
-  uint per_pair = p.popcount != 0 ? OBFUSCATED_BINS * 2 : OBFUSCATED_BINS;
+  uint per_pair = p.popcount != 0 ? BINS * 2 : BINS;
   threadgroup int *words = local + p.max_pairs * per_pair * LANES;
   for (uint k = 0; k < n_pairs * per_pair; ++k) {
     local[k * LANES + lane] = 0;
@@ -384,7 +416,8 @@ kernel void histograms_obfuscated(device const int *columns [[buffer(0)]], devic
     }
     uint4 codes = active ? *(device const uint4 *)(column + (block >> 1)) : uint4(0);
     if (p.popcount != 0) {
-      uint gt[OBFUSCATED_BINS] = {0xFFFFFFFFu, above(codes, 0), above(codes, 1), above(codes, 2), above(codes, 3)};
+      uint gt[BINS];
+      code_masks<BINS>(codes, gt);
       for (uint e = 0; e < n_entries; ++e) {
         int word = e == 0 ? word0 : words[e * LANES + lane];
         int value = (word & 255) - 128;
@@ -396,14 +429,14 @@ kernel void histograms_obfuscated(device const int *columns [[buffer(0)]], devic
           if (rows == 0) {
             continue;
           }
-          threadgroup int *counters = local + pair * (OBFUSCATED_BINS * 2) * LANES + lane;
-          for (uint t = 0; t < OBFUSCATED_BINS; ++t) {
+          threadgroup int *counters = local + pair * (BINS * 2) * LANES + lane;
+          for (uint t = 0; t < BINS; ++t) {
             counters[(2 * t) * LANES] += int(popcount(gt[t] & rows));
           }
           for (uint b = 0; b < p.q_bits; ++b) {
             uint positive = uint(ulong(simd_ballot(here && value > 0 && ((magnitude >> b) & 1u) != 0)));
             uint negative = uint(ulong(simd_ballot(here && value < 0 && ((magnitude >> b) & 1u) != 0)));
-            for (uint t = 0; t < OBFUSCATED_BINS; ++t) {
+            for (uint t = 0; t < BINS; ++t) {
               counters[(2 * t + 1) * LANES] += (int(popcount(gt[t] & positive)) - int(popcount(gt[t] & negative))) << b;
             }
           }
@@ -415,7 +448,7 @@ kernel void histograms_obfuscated(device const int *columns [[buffer(0)]], devic
         int w = simd_shuffle(word0, ushort(t));
         if (w >= 0) {
           uint bin = (codes[t >> 3] >> ((t & 7u) * 4u)) & 15u;
-          local[(uint(w >> 8) * OBFUSCATED_BINS + bin) * LANES + lane] += ((w & 255) - 128) * 65536 + 1;
+          local[(uint(w >> 8) * BINS + bin) * LANES + lane] += ((w & 255) - 128) * 65536 + 1;
         }
       }
     } else {
@@ -425,7 +458,7 @@ kernel void histograms_obfuscated(device const int *columns [[buffer(0)]], devic
         for (uint e = 0; e < n_entries; ++e) {
           int w = words[e * LANES + t];
           if (w >= 0) {
-            local[(uint(w >> 8) * OBFUSCATED_BINS + bin) * LANES + lane] += ((w & 255) - 128) * 65536 + 1;
+            local[(uint(w >> 8) * BINS + bin) * LANES + lane] += ((w & 255) - 128) * 65536 + 1;
           }
         }
       }
@@ -441,17 +474,17 @@ kernel void histograms_obfuscated(device const int *columns [[buffer(0)]], devic
     Entry entry = chunk[e];
     for (uint s = entry.first_slot; s < entry.end_slot; ++s) {
       uint pair = entry.pair_base + s - entry.first_slot;
-      for (uint b = 0; b < OBFUSCATED_BINS; ++b) {
+      for (uint b = 0; b < BINS; ++b) {
         int count;
         int sum;
         if (p.popcount != 0) {
-          threadgroup int *counters = local + pair * (OBFUSCATED_BINS * 2) * LANES + lane;
-          int above_count = b + 1 < OBFUSCATED_BINS ? counters[(2 * (b + 1)) * LANES] : 0;
-          int above_sum = b + 1 < OBFUSCATED_BINS ? counters[(2 * (b + 1) + 1) * LANES] : 0;
+          threadgroup int *counters = local + pair * (BINS * 2) * LANES + lane;
+          int above_count = b + 1 < BINS ? counters[(2 * (b + 1)) * LANES] : 0;
+          int above_sum = b + 1 < BINS ? counters[(2 * (b + 1) + 1) * LANES] : 0;
           count = counters[(2 * b) * LANES] - above_count;
           sum = counters[(2 * b + 1) * LANES] - above_sum;
         } else {
-          int packed_counter = local[(pair * OBFUSCATED_BINS + b) * LANES + lane];
+          int packed_counter = local[(pair * BINS + b) * LANES + lane];
           count = packed_counter & 0xFFFF;
           sum = (packed_counter - count) >> 16;
         }
@@ -464,6 +497,10 @@ kernel void histograms_obfuscated(device const int *columns [[buffer(0)]], devic
     }
   }
 }
+
+template [[host_name("histograms_obfuscated")]] kernel void histograms_obfuscated<5>(HISTOGRAMS_OBFUSCATED_ARGS);
+template [[host_name("histograms_obfuscated_8")]] kernel void histograms_obfuscated<8>(HISTOGRAMS_OBFUSCATED_ARGS);
+template [[host_name("histograms_obfuscated_16")]] kernel void histograms_obfuscated<16>(HISTOGRAMS_OBFUSCATED_ARGS);
 
 struct SingleObfuscatedParams {
   uint n;
@@ -486,8 +523,8 @@ struct SingleObfuscatedParams {
 // (-1 = skip, else local slot * 256 + q + 128), and loads its own feature's 32 codes with one 16-byte load (two rows
 // per byte). A block with no selected row is skipped (one vote). Two accumulation paths, chosen by the host:
 //   popcount (few slots, levels 0-3): per slot, ballots give the block's rows of that slot and the bits of |q| by
-//     sign; per lane, `above` gives the rows whose code is > t. Count and sum q of (slot, code > t), t = -1..3, are
-//     popcounts, accumulated once per block. Bins follow by differences: bin b = (> b-1) - (> b).
+//     sign; per lane, `above` gives the rows whose code is > t. Count and sum q of (slot, code > t), t = -1 .. BINS -
+//     2, are popcounts, accumulated once per block. Bins follow by differences: bin b = (> b-1) - (> b).
 //   per row (many slots): for each of the 32 rows (unrolled) the word is broadcast with simd_shuffle and each lane adds
 //     q * 2^16 + 1 to its own (slot, bin) counter, sum q in the high and the count in the low 16 bits, exact while
 //     rows_per_group * half_bins <= 32767 (the host guarantees it).
@@ -495,20 +532,21 @@ struct SingleObfuscatedParams {
 // and counts to the device histogram (integer atomics, so the order does not matter). Grid: (feature groups, row
 // groups, slot chunks); threadgroup memory sized by the host. Columns must be 16-byte aligned, with 16 bytes readable
 // past the last row.
-kernel void histograms_obfuscated_one(device const int *columns [[buffer(0)]], device const int *offsets [[buffer(1)]],
-                                      device const uchar *packed [[buffer(2)]], device const uchar *bag [[buffer(3)]],
-                                      device const uchar *node [[buffer(4)]], device const char *q [[buffer(5)]],
-                                      device const int *slots [[buffer(6)]], device atomic_int *hist [[buffer(7)]],
-                                      constant SingleObfuscatedParams &p [[buffer(8)]],
-                                      threadgroup int *local [[threadgroup(0)]],
-                                      uint3 group [[threadgroup_position_in_grid]],
-                                      uint lane [[thread_index_in_threadgroup]]) {
+#define HISTOGRAMS_OBFUSCATED_ONE_ARGS                                                             \
+  device const int *columns [[buffer(0)]], device const int *offsets [[buffer(1)]],                \
+      device const uchar *packed [[buffer(2)]], device const uchar *bag [[buffer(3)]],             \
+      device const uchar *node [[buffer(4)]], device const char *q [[buffer(5)]],                  \
+      device const int *slots [[buffer(6)]], device atomic_int *hist [[buffer(7)]],                \
+      constant SingleObfuscatedParams &p [[buffer(8)]], threadgroup int *local [[threadgroup(0)]], \
+      uint3 group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]
+template <uint BINS>
+kernel void histograms_obfuscated_one(HISTOGRAMS_OBFUSCATED_ONE_ARGS) {
   uint feature = group.x * LANES + lane;
   uint first_slot = group.z * p.slots_per_chunk;
   uint end_slot = min(first_slot + p.slots_per_chunk, p.n_slots);
   uint n_local = end_slot - first_slot;
-  // popcount: (slot, t + 1 for t = -1..3, {count, sum}); per row: (slot, bin) packed
-  uint span = p.popcount != 0 ? n_local * (OBFUSCATED_BINS * 2) : n_local * OBFUSCATED_BINS;
+  // popcount: (slot, t + 1 for t = -1 .. BINS - 2, {count, sum}); per row: (slot, bin) packed
+  uint span = p.popcount != 0 ? n_local * (BINS * 2) : n_local * BINS;
   for (uint k = 0; k < span; ++k) {
     local[k * LANES + lane] = 0;
   }
@@ -533,7 +571,8 @@ kernel void histograms_obfuscated_one(device const int *columns [[buffer(0)]], d
     }
     uint4 codes = active ? *(device const uint4 *)(column + (block >> 1)) : uint4(0);
     if (p.popcount != 0) {
-      uint gt[OBFUSCATED_BINS] = {0xFFFFFFFFu, above(codes, 0), above(codes, 1), above(codes, 2), above(codes, 3)};
+      uint gt[BINS];
+      code_masks<BINS>(codes, gt);
       int value = (word & 255) - 128;
       uint magnitude = uint(abs(value));
       for (uint s = 0; s < n_local; ++s) {
@@ -542,14 +581,14 @@ kernel void histograms_obfuscated_one(device const int *columns [[buffer(0)]], d
         if (rows == 0) {
           continue;
         }
-        threadgroup int *counters = local + s * (OBFUSCATED_BINS * 2) * LANES + lane;
-        for (uint t = 0; t < OBFUSCATED_BINS; ++t) {
+        threadgroup int *counters = local + s * (BINS * 2) * LANES + lane;
+        for (uint t = 0; t < BINS; ++t) {
           counters[(2 * t) * LANES] += int(popcount(gt[t] & rows));
         }
         for (uint b = 0; b < p.q_bits; ++b) {
           uint positive = uint(ulong(simd_ballot(here && value > 0 && ((magnitude >> b) & 1u) != 0)));
           uint negative = uint(ulong(simd_ballot(here && value < 0 && ((magnitude >> b) & 1u) != 0)));
-          for (uint t = 0; t < OBFUSCATED_BINS; ++t) {
+          for (uint t = 0; t < BINS; ++t) {
             counters[(2 * t + 1) * LANES] += (int(popcount(gt[t] & positive)) - int(popcount(gt[t] & negative))) << b;
           }
         }
@@ -561,7 +600,7 @@ kernel void histograms_obfuscated_one(device const int *columns [[buffer(0)]], d
       int w = simd_shuffle(word, ushort(t));
       if (w >= 0) {
         uint bin = (codes[t >> 3] >> ((t & 7u) * 4u)) & 15u;
-        local[(uint(w >> 8) * OBFUSCATED_BINS + bin) * LANES + lane] += ((w & 255) - 128) * 65536 + 1;
+        local[(uint(w >> 8) * BINS + bin) * LANES + lane] += ((w & 255) - 128) * 65536 + 1;
       }
     }
   }
@@ -569,17 +608,17 @@ kernel void histograms_obfuscated_one(device const int *columns [[buffer(0)]], d
     return;
   }
   for (uint s = 0; s < n_local; ++s) {
-    for (uint b = 0; b < OBFUSCATED_BINS; ++b) {
+    for (uint b = 0; b < BINS; ++b) {
       int count;
       int sum;
       if (p.popcount != 0) {
-        threadgroup int *counters = local + s * (OBFUSCATED_BINS * 2) * LANES + lane;
-        int above_count = b + 1 < OBFUSCATED_BINS ? counters[(2 * (b + 1)) * LANES] : 0;
-        int above_sum = b + 1 < OBFUSCATED_BINS ? counters[(2 * (b + 1) + 1) * LANES] : 0;
+        threadgroup int *counters = local + s * (BINS * 2) * LANES + lane;
+        int above_count = b + 1 < BINS ? counters[(2 * (b + 1)) * LANES] : 0;
+        int above_sum = b + 1 < BINS ? counters[(2 * (b + 1) + 1) * LANES] : 0;
         count = counters[(2 * b) * LANES] - above_count;
         sum = counters[(2 * b + 1) * LANES] - above_sum;
       } else {
-        int packed_counter = local[(s * OBFUSCATED_BINS + b) * LANES + lane];
+        int packed_counter = local[(s * BINS + b) * LANES + lane];
         count = packed_counter & 0xFFFF;
         sum = (packed_counter - count) >> 16;
       }
@@ -591,6 +630,13 @@ kernel void histograms_obfuscated_one(device const int *columns [[buffer(0)]], d
     }
   }
 }
+
+template
+    [[host_name("histograms_obfuscated_one")]] kernel void histograms_obfuscated_one<5>(HISTOGRAMS_OBFUSCATED_ONE_ARGS);
+template [[host_name("histograms_obfuscated_one_8")]] kernel void histograms_obfuscated_one<8>(
+    HISTOGRAMS_OBFUSCATED_ONE_ARGS);
+template [[host_name("histograms_obfuscated_one_16")]] kernel void histograms_obfuscated_one<16>(
+    HISTOGRAMS_OBFUSCATED_ONE_ARGS);
 
 struct PartitionParams {
   uint n;
@@ -898,12 +944,15 @@ kernel void row_slots(device const uchar *bag [[buffer(0)]], device const uchar 
 // need by simd_shuffle, so one 64-bit add updates four fields. Exact while rows_per_group * 2 * half_bins <= 65535 (the
 // host guarantees it); a sum of q is its field minus half_bins * count. Every target chunk unbiases with its own count;
 // the first writes the count. Grid: (slot chunks x target chunks, target chunk fastest, so the chunks of a block share
-// its codes in the cache; feature groups; row groups). Threadgroup memory: slots_per_chunk * 5 * words * 32 ulongs.
-kernel void histograms_multi(device const int *columns [[buffer(0)]], device const int *offsets [[buffer(1)]],
-                             device const uchar *packed [[buffer(2)]], device const char *row_slot [[buffer(3)]],
-                             device const char *q [[buffer(4)]], device atomic_int *hist [[buffer(5)]],
-                             constant MultiParams &p [[buffer(6)]], threadgroup ulong *local [[threadgroup(0)]],
-                             uint3 group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+// its codes in the cache; feature groups; row groups). Threadgroup memory: slots_per_chunk * BINS * words * 32 ulongs.
+#define HISTOGRAMS_MULTI_ARGS                                                              \
+  device const int *columns [[buffer(0)]], device const int *offsets [[buffer(1)]],        \
+      device const uchar *packed [[buffer(2)]], device const char *row_slot [[buffer(3)]], \
+      device const char *q [[buffer(4)]], device atomic_int *hist [[buffer(5)]],           \
+      constant MultiParams &p [[buffer(6)]], threadgroup ulong *local [[threadgroup(0)]],  \
+      uint3 group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]
+template <uint BINS>
+kernel void histograms_multi(HISTOGRAMS_MULTI_ARGS) {
   uint target_chunk = group.x % p.target_chunks;
   uint t_lo = target_chunk * p.targets_per_chunk;
   uint kc = min(p.targets_per_chunk, p.k - t_lo);
@@ -911,7 +960,7 @@ kernel void histograms_multi(device const int *columns [[buffer(0)]], device con
   uint feature = group.y * LANES + lane;
   uint first_slot = (group.x / p.target_chunks) * p.slots_per_chunk;
   uint end_slot = min(first_slot + p.slots_per_chunk, p.n_slots);
-  uint span = (end_slot - first_slot) * OBFUSCATED_BINS * words;
+  uint span = (end_slot - first_slot) * BINS * words;
   for (uint c = 0; c < span; ++c) {
     local[c * LANES + lane] = 0;
   }
@@ -956,7 +1005,7 @@ kernel void histograms_multi(device const int *columns [[buffer(0)]], device con
       present &= present - 1;
       int s = simd_shuffle(slot, ushort(t));
       uint bin = (codes[t >> 3] >> ((t & 7u) * 4u)) & 15u;
-      threadgroup ulong *base = local + ((uint(s) * OBFUSCATED_BINS + bin) * words) * LANES + lane;
+      threadgroup ulong *base = local + ((uint(s) * BINS + bin) * words) * LANES + lane;
       base[0] += as_type<ulong>(simd_shuffle(as_type<uint2>(w0), ushort(t)));  // inactive lanes write their own unused
       if (words > 1) {  // counters (no divergence around shuffles)
         base[LANES] += as_type<ulong>(simd_shuffle(as_type<uint2>(w1), ushort(t)));
@@ -973,8 +1022,8 @@ kernel void histograms_multi(device const int *columns [[buffer(0)]], device con
     return;
   }
   for (uint s = 0; s < end_slot - first_slot; ++s) {
-    for (uint b = 0; b < OBFUSCATED_BINS; ++b) {
-      threadgroup ulong *base = local + ((s * OBFUSCATED_BINS + b) * words) * LANES + lane;
+    for (uint b = 0; b < BINS; ++b) {
+      threadgroup ulong *base = local + ((s * BINS + b) * words) * LANES + lane;
       int count = int((base[(kc / 4) * LANES] >> (16 * (kc % 4))) & 0xFFFFul);
       if (count == 0) {
         continue;
@@ -990,3 +1039,7 @@ kernel void histograms_multi(device const int *columns [[buffer(0)]], device con
     }
   }
 }
+
+template [[host_name("histograms_multi")]] kernel void histograms_multi<5>(HISTOGRAMS_MULTI_ARGS);
+template [[host_name("histograms_multi_8")]] kernel void histograms_multi<8>(HISTOGRAMS_MULTI_ARGS);
+template [[host_name("histograms_multi_16")]] kernel void histograms_multi<16>(HISTOGRAMS_MULTI_ARGS);

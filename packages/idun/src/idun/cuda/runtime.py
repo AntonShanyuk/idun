@@ -34,7 +34,7 @@ NVRTC_ENV = "IDUN_NVRTC_LIB"
 DEVICE_ENV = "IDUN_CUDA_DEVICE"
 GUARD_ENV = "IDUN_CUDA_GUARD"
 DRIVER_NAMES = ("libcuda.so.1", "libcuda.so")
-NVRTC_NAMES = ("libnvrtc.so.13", "libnvrtc.so.12", "libnvrtc.so")
+NVRTC_NAMES = ("libnvrtc.so.13", "libnvrtc.so.12", "libnvrtc.so.11.2", "libnvrtc.so")
 OPTIONS = ("--fmad=false", "--std=c++17")
 """The compile options every kernel source gets: no fused multiply-add (a product and a sum round separately, as
 on the CPU), C++17. NVRTC's defaults keep the rest of IEEE arithmetic (no fast math, exact division and roots)."""

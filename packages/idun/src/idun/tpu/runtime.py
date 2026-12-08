@@ -12,6 +12,7 @@ A backend made without a chip takes the one `on_chip` set for its thread, else `
 
 import os
 import queue
+import sys
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -20,7 +21,7 @@ from dataclasses import dataclass
 from functools import partial
 from importlib import metadata
 from types import ModuleType, SimpleNamespace
-from typing import Any
+from typing import Any, TypeVar
 
 from idun.errors import BackendUnavailableError
 
@@ -64,6 +65,11 @@ def platform() -> str:
 def open_runtime() -> Runtime:
     """Import JAX and find the platform's devices; `BackendUnavailableError` when either is missing."""
     where = platform()
+    if sys.version_info < (3, 12):
+        found = f"{sys.version_info[0]}.{sys.version_info[1]}"
+        raise BackendUnavailableError(
+            f"backend='tpu' needs Python 3.12 or newer (JAX 0.12 does); this is Python {found}"
+        )
     try:
         import jax  # noqa: PLC0415  (an optional dependency, imported when a TPU backend is asked for)
         import jax.numpy as jnp  # noqa: PLC0415
@@ -169,7 +175,11 @@ def on_chip(index: int) -> Iterator[None]:
         _LOCAL.chip = previous
 
 
-def over_chips[T, R](work: Sequence[T], fit: Callable[[T], R], workers: int | None = None) -> list[R]:
+T = TypeVar("T")
+R = TypeVar("R")
+
+
+def over_chips(work: Sequence[T], fit: Callable[[T], R], workers: int | None = None) -> list[R]:
     """Run ``fit`` on each item of ``work``, ``workers`` side by side on the chips in turn; the results in order.
 
     ``workers`` None takes one a chip (every chip of the platform). Each fit runs in a thread of its own, inside

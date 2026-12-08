@@ -2,6 +2,7 @@
 
 import builtins
 import math
+import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -29,6 +30,7 @@ def test_the_platform_is_the_tpu_unless_the_tests_ask_for_jax_s_cpu(monkeypatch:
         runtime.platform()
 
 
+@pytest.mark.jax
 @pytest.mark.usefixtures("on_cpu")
 def test_the_runtime_on_jax_s_cpu_lists_its_devices(monkeypatch: pytest.MonkeyPatch) -> None:
     found = runtime.open_runtime()
@@ -46,6 +48,7 @@ def test_the_runtime_on_jax_s_cpu_lists_its_devices(monkeypatch: pytest.MonkeyPa
     assert described["versions"]["jax"]
 
 
+@pytest.mark.jax
 def test_no_tpu_is_a_backend_unavailable_error(monkeypatch: pytest.MonkeyPatch) -> None:
     import jax  # noqa: PLC0415
 
@@ -62,6 +65,12 @@ def test_no_tpu_is_a_backend_unavailable_error(monkeypatch: pytest.MonkeyPatch) 
         runtime.open_runtime()
 
 
+def test_on_python_3_11_the_runtime_says_which_python_it_needs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "version_info", (3, 11, 9, "final", 0))
+    with pytest.raises(BackendUnavailableError, match=r"Python 3\.12 or newer .* this is Python 3\.11"):
+        runtime.open_runtime()
+
+
 def test_without_jax_the_runtime_says_what_to_install(monkeypatch: pytest.MonkeyPatch) -> None:
     real = builtins.__import__
 
@@ -71,10 +80,12 @@ def test_without_jax_the_runtime_says_what_to_install(monkeypatch: pytest.Monkey
         return real(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", without_jax)
+    monkeypatch.setattr(sys, "version_info", (3, 12, 0, "final", 0))  # a Python JAX supports, whatever runs the test
     with pytest.raises(BackendUnavailableError, match=r"idun\[tpu\]"):
         runtime.open_runtime()
 
 
+@pytest.mark.jax
 @pytest.mark.usefixtures("on_cpu")
 def test_lowbias32_and_row_bits_are_idun_rng_s() -> None:
     found = runtime.open_runtime()
@@ -87,6 +98,7 @@ def test_lowbias32_and_row_bits_are_idun_rng_s() -> None:
     np.testing.assert_array_equal(bits, rng.uniform_bits(key, 5000))
 
 
+@pytest.mark.jax
 @pytest.mark.usefixtures("on_cpu")
 def test_a_thread_s_chip_and_fits_over_the_chips(monkeypatch: pytest.MonkeyPatch) -> None:
     found = runtime.open_runtime()
@@ -124,7 +136,9 @@ FLOAT64: dict[str, Callable[[np.ndarray], np.ndarray]] = {
 }
 
 
-@pytest.mark.parametrize("platform", [pytest.param("cpu", id="jax-cpu"), pytest.param("tpu", marks=pytest.mark.tpu)])
+@pytest.mark.parametrize(
+    "platform", [pytest.param("cpu", id="jax-cpu", marks=pytest.mark.jax), pytest.param("tpu", marks=pytest.mark.tpu)]
+)
 def test_the_most_accurate_transcendentals_follow_float64(monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
     monkeypatch.setenv(runtime.PLATFORM_ENV, platform)
     found = runtime.open_runtime()
@@ -145,6 +159,7 @@ def test_the_most_accurate_transcendentals_follow_float64(monkeypatch: pytest.Mo
                                atol=1e-7)  # fmt: skip
 
 
+@pytest.mark.jax
 def test_the_most_accurate_sigmoid_is_made_of_exp_and_log1p_and_holds_its_limits(on_cpu: None) -> None:
     found = runtime.open_runtime()
     jax, jnp = found.jax, found.jnp
@@ -159,6 +174,7 @@ def test_the_most_accurate_sigmoid_is_made_of_exp_and_log1p_and_holds_its_limits
     np.testing.assert_array_equal(slope, [0.0, 0.25, 0.0])
 
 
+@pytest.mark.jax
 def test_on_jax_s_cpu_only_erfc_and_the_sigmoid_differ_and_softplus_is_logaddexp(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

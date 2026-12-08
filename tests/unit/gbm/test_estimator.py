@@ -77,6 +77,25 @@ def test_save_and_idun_load_give_the_same_predictions(tmp_path: Path) -> None:
     assert loaded.template_.binning == model.template_.binning
 
 
+def test_codes_of_seven_levels_fit_save_and_load(tmp_path: Path) -> None:
+    rng = np.random.default_rng(4)
+    x = np.column_stack([rng.integers(0, 7, 800), rng.integers(0, 7, 800), rng.normal(size=800)])
+    y = (x[:, 0] / 6 + 0.4 * (x[:, 1] == 5) + rng.normal(0, 0.1, 800)).astype(np.float32)
+    model = GBMRegressor(**SMALL, backend="cpu", codes=[0, 1], code_levels=7).fit(x[:600], y[:600])
+    assert model.get_params()["code_levels"] == 7
+    assert model.template_.code_levels == 7
+    data = Dataset(x[:600], y[:600], codes=[0, 1], code_levels=7)
+    booster = gbm.train(model.params(), data, rows=slice(0, 600), backend="cpu")
+    np.testing.assert_array_equal(model.boosters_[0].forest.leaf_value, booster.forest.leaf_value)
+    model.save(tmp_path / "septiles.idun")
+    loaded = idun.load(tmp_path / "septiles.idun")
+    assert loaded.get_params() == {**model.get_params(), "codes": [0, 1], "categorical": []}
+    assert loaded.template_.binning == model.template_.binning
+    np.testing.assert_array_equal(loaded.predict(x[600:]), model.predict(x[600:]))
+    with pytest.raises(ValueError, match=r"integers 0\.\.4"):
+        GBMRegressor(**SMALL, backend="cpu", codes=[0, 1]).fit(x[:600], y[:600])
+
+
 def test_fit_and_predict_refuse_what_they_cannot_use() -> None:
     x, y = table()
     with pytest.raises(ValueError, match="carries its target"):

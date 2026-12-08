@@ -1,10 +1,11 @@
 """`GBMRegressor` and `GBMClassifier`: idun_gbm behind scikit-learn's estimator conventions.
 
 ``fit(X, y)`` takes a 2-D NumPy array, a pandas DataFrame or an Arrow table (binned into an `idun.Dataset` with the
-estimator's ``categorical`` and ``codes`` columns), or a `Dataset` (its target is ``y``). ``predict(X)`` bins raw
-rows with the training binning. ``n_seeds`` > 1 trains a seed bag (`train_seeds`, each model bit for bit its separate
-fit) and predicts the mean. The estimator's parameters are `Params`' fields, except the categorical split method,
-``categorical_split`` (`Params.categorical`), since ``categorical`` names the categorical columns as in `Dataset`.
+estimator's ``categorical`` and ``codes`` columns, the codes of ``code_levels`` levels), or a `Dataset` (its target
+is ``y``). ``predict(X)`` bins raw rows with the training binning. ``n_seeds`` > 1 trains a seed bag (`train_seeds`,
+each model bit for bit its separate fit) and predicts the mean. The estimator's parameters are `Params`' fields,
+except the categorical split method, ``categorical_split`` (`Params.categorical`), since ``categorical`` names the
+categorical columns as in `Dataset`.
 ``fit(X, y, eval_set=[(X_val, y_val)])`` scores each tree on validation rows (binned with the training binning) with
 ``eval_metric``, and with ``early_stopping_rounds`` stops and keeps the trees up to the first set's best
 (`train`'s ``valid``); ``verbose`` > 0 prints every ``verbose``-th tree's scores. scikit-learn is not imported:
@@ -68,6 +69,7 @@ class GBMRegressor(Regressor):
         workers: int | None = None,
         categorical: Sequence[Column] = (),
         codes: Sequence[Column] = (),
+        code_levels: int = 5,
         eval_metric: str | None = None,
         early_stopping_rounds: int | None = None,
         verbose: int = 0,
@@ -104,6 +106,7 @@ class GBMRegressor(Regressor):
         self.workers = workers
         self.categorical = categorical
         self.codes = codes
+        self.code_levels = code_levels
         self.eval_metric = eval_metric
         self.early_stopping_rounds = early_stopping_rounds
         self.verbose = verbose
@@ -142,7 +145,8 @@ class GBMRegressor(Regressor):
         else:
             self._require_y(y, " (or fit a Dataset built with its target)")
             data = Dataset(X, self._encode(y, fit=True), categorical=self.categorical, codes=self.codes,
-                           max_bin=self.max_bin, subsample_for_bin=self.subsample_for_bin)  # fmt: skip
+                           code_levels=self.code_levels, max_bin=self.max_bin,
+                           subsample_for_bin=self.subsample_for_bin)  # fmt: skip
         if self.n_seeds < 1:
             raise ValueError(f"n_seeds must be a positive integer, got {self.n_seeds!r}")
         params, rows = self.params(), slice(0, data.n_rows)

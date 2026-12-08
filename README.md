@@ -52,7 +52,7 @@ pip install idun-numerai              # Numerai's data, labels, scores and model
 > machine with one JAX and libtpu, and stays within the tests' tolerances of the float64 reference
 > ([networks](docs/architecture/networks.md)); it is not bit for bit the CPU's or a GPU's.
 
-Python 3.12 to 3.14. A backend that cannot run raises `idun.errors.BackendUnavailableError`; idun never picks a backend
+Python 3.11 to 3.14 (the TPU backend 3.12 or newer). A backend that cannot run raises `idun.errors.BackendUnavailableError`; idun never picks a backend
 for you. [Getting started](docs/getting-started.md) has the details, CUDA's and the TPU's included.
 
 ## A first fit

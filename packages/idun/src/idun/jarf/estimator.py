@@ -34,8 +34,9 @@ MODEL_FORMAT_VERSION = 2  # an idun-model file with the directions and a GBMRegr
 # GBMRegressor's parameters this estimator sets itself, or does not take yet (validation sets: not in JARF's fit; the
 # binning settings: JARF bins its own front table; second_order: its trees fit L2, which has no hessians; the
 # per-node draws not yet: `idun.jarf`'s functions take any Params of idun_gbm)
-GBM_NOT_SHARED = ("self", "categorical", "codes", "eval_metric", "early_stopping_rounds", "verbose", "importance_type",
-                  "max_bin", "subsample_for_bin", "second_order", "extra_trees", "feature_fraction_bynode")  # fmt: skip
+GBM_NOT_SHARED = ("self", "categorical", "codes", "code_levels", "eval_metric", "early_stopping_rounds", "verbose",
+                  "importance_type", "max_bin", "subsample_for_bin", "second_order", "extra_trees",
+                  "feature_fraction_bynode")  # fmt: skip
 
 
 def quantile_classes(y: NDArray[np.floating], n_classes: int) -> NDArray[np.int64]:
@@ -93,6 +94,7 @@ class JARFRegressor(Regressor):
         workers: int | None = None,
         categorical: Sequence[Column] = (),
         codes: Sequence[Column] = (),
+        code_levels: int = 5,
         surrogates: Sequence[TabMClassifier] | None = None,
         n_surrogates: int = 1,
         surrogate_params: dict[str, Any] | None = None,
@@ -128,6 +130,7 @@ class JARFRegressor(Regressor):
         self.workers = workers
         self.categorical = categorical
         self.codes = codes
+        self.code_levels = code_levels
         self.surrogates = surrogates
         self.n_surrogates = n_surrogates
         self.surrogate_params = surrogate_params
@@ -219,7 +222,7 @@ class JARFRegressor(Regressor):
         table = self._table(X, x)
         kept = set(self.kept_)
         data = Dataset(table, target, categorical=[c for c in categorical if c in kept],
-                       codes=[c for c in codes if c in kept])  # fmt: skip
+                       codes=[c for c in codes if c in kept], code_levels=self.code_levels)  # fmt: skip
         self.gbm_ = self._gbm(data.categorical_features, data.obfuscated_features).fit(data)
         self.n_features_in_ = len(encoder.columns_)
         self.feature_names_in_ = np.array(encoder.columns_, dtype=object)

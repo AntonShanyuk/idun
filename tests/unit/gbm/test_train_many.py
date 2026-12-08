@@ -60,10 +60,11 @@ def test_lockstep_checks_its_inputs() -> None:
     assert group.kernel_seconds == {}
 
 
-def test_many_models_with_deep_trees_span_chunks(gpu: str) -> None:
+@pytest.mark.parametrize("code_levels", [5, 7, 16])
+def test_many_models_with_deep_trees_span_chunks(gpu: str, code_levels: int) -> None:
     """Nine models on a GPU with up to 16 slots each (kernel histograms_obfuscated, K > 1): chunks of (model, slot)
-    pairs cross model boundaries."""
-    data = make_tiny(3000, n_countries=9, seed=33)
+    pairs cross model boundaries; codes of five levels and of the wider kernels'."""
+    data = make_tiny(3000, n_countries=9, seed=33, code_levels=code_levels)
     params = gbm.Params(
         num_trees=3, max_depth=6, max_leaves=40, min_data_in_leaf=5, lambda_l2=1.0, feature_fraction=0.8,
         bagging_fraction=0.9, bagging_freq=1, cat_l2=0.0, cat_smooth=1.0, min_data_per_group=3, seed=4,

@@ -13,6 +13,8 @@ from idun.gbm.backends import metal as metal_module
 
 METAL = metal_module.KERNELS
 KERNEL = re.compile(r"kernel void (\w+)\((.*?)\)\s*\{", re.DOTALL)
+INSTANCE = re.compile(r'template \[\[host_name\("(\w+)"\)\]\] kernel void \w+<\d+>\((.*?)\);', re.DOTALL)
+ARGS = re.compile(r"#define (\w+_ARGS)((?:[^\n]*\\\n)*[^\n]*)\n")
 BOUND = re.compile(r"(device|constant)\s+(const\s+)?([\w ]+?)\s*[*&]\s*\w+\s*\[\[buffer\((\d+)\)\]\]")
 
 
@@ -42,10 +44,22 @@ def test_param_structs_match_the_kernel_source() -> None:
             assert f" {field[0]};" in source, (struct.__name__, field[0])
 
 
+def metal_kernels(source: str) -> list[tuple[str, str]]:
+    """Return each kernel's name and arguments: plain kernels, and the template kernels' instantiations by host name
+    (their argument macros expanded)."""
+    macros = {name: body.replace("\\\n", " ") for name, body in ARGS.findall(source)}
+    source = ARGS.sub("", source)
+    for name, body in macros.items():
+        source = source.replace(name, body)
+    return [*KERNEL.findall(source), *INSTANCE.findall(source)]
+
+
 def test_the_kernel_table_matches_the_metal_source() -> None:
     """Each kernel's buffers, the ones it may write (not ``const``) and its parameter structure, as declared."""
     declared = {}
-    for name, arguments in KERNEL.findall(METAL.read_text()):
+    kernels = metal_kernels(METAL.read_text())
+    assert {name for name, _ in kernels} >= {f"histograms_multi_{width}" for width in (8, 16)}
+    for name, arguments in kernels:
         bound = [(kind, not const, kind_type, int(index)) for kind, const, kind_type, index in BOUND.findall(arguments)]
         assert [index for *_, index in bound] == list(range(len(bound))), name
         buffers = [writable for kind, writable, _, _ in bound if kind == "device"]
@@ -58,7 +72,7 @@ def test_the_kernel_table_matches_the_metal_source() -> None:
         for name, signature in passes.TABLE.items()
     }
     assert table == declared
-    assert len(table) == 20
+    assert len(table) == 26  # 20 kernels, the three kernels of codes in two more widths
 
 
 def test_leaf_partials_are_added_exactly_in_int64() -> None:

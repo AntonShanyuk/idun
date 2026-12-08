@@ -177,6 +177,22 @@ def test_nvrtc_is_looked_for_in_pip_packages_newest_first(tmp_path: Path, monkey
     assert runtime.driver_candidates() == ["/somewhere/libcuda.so"]
 
 
+def test_nvrtc_11_from_pip_is_found_with_its_builtins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """CUDA 11's NVRTC (pip's nvidia-cuda-nvrtc-cu11: libnvrtc.so.11.2 beside builtins 11.8) comes after 12 and 13, and
+    the loader's own name for it is among the names tried."""
+    eleven, twelve = tmp_path / "nvidia/cuda_nvrtc/lib", tmp_path / "nvidia/cu12/lib"
+    for folder, names in ((eleven, ["libnvrtc.so.11.2", "libnvrtc-builtins.so.11.8"]), (twelve, ["libnvrtc.so.12"])):
+        folder.mkdir(parents=True)
+        for name in names:
+            (folder / name).touch()
+    monkeypatch.setattr(sys, "path", [str(tmp_path)])
+    monkeypatch.delenv(runtime.NVRTC_ENV, raising=False)
+    assert runtime.nvrtc_candidates() == [str(twelve / "libnvrtc.so.12"), str(eleven / "libnvrtc.so.11.2"),
+                                          *runtime.NVRTC_NAMES]  # fmt: skip
+    assert runtime.nvrtc_builtins(str(eleven / "libnvrtc.so.11.2")) == [str(eleven / "libnvrtc-builtins.so.11.8")]
+    assert "libnvrtc.so.11.2" in runtime.NVRTC_NAMES
+
+
 # -- the device -------------------------------------------------------------------------------------------------------
 
 

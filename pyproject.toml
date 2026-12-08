@@ -25,8 +25,12 @@ dev = [
     "pandas>=3.1,<4",
     "pyarrow>=25,<27",
     "numerai-tools>=0.7.2,<0.8",
-    # JAX on the CPU: the TPU backend's code runs on JAX's CPU device in the tests (IDUN_TPU_PLATFORM=cpu).
-    "jax>=0.12.1,<0.13",
+    # JAX on the CPU: the TPU backend's code runs on JAX's CPU device in the tests (IDUN_TPU_PLATFORM=cpu). JAX 0.12
+    # needs Python 3.12: on 3.11 the tests marked jax are deselected.
+    "jax>=0.12.1,<0.13; python_version >= '3.12'",
+    # NumPy 2.4 and SciPy 1.17 are the last lines on Python 3.11; the newer Pythons keep testing the newest.
+    "numpy>=2.5,<3; python_version >= '3.12'",
+    "scipy>=1.18,<2; python_version >= '3.12'",
 ]
 # NVRTC, NVIDIA's runtime compiler, for `make cuda-compile`: the CUDA kernel sources are compiled on Linux without a
 # GPU. Not a dependency of the packages: the CUDA backend takes the NVRTC it finds on the machine.
@@ -55,7 +59,7 @@ default-groups = ["dev"]
 # ---------------------------------------------------------------------------------------------------------------------
 [tool.ruff]
 line-length = 120
-target-version = "py312"
+target-version = "py311"
 src = ["packages/idun/src", "packages/idun-numerai/src", "tests", "benchmarks", "examples"]
 
 [tool.ruff.lint]
@@ -112,6 +116,8 @@ docstring-code-format = true
 # Types
 # ---------------------------------------------------------------------------------------------------------------------
 [tool.mypy]
+# 3.12, not the floor: NumPy 2.5's stubs (the dev environment's) do not support 3.11. Ruff's py311 target refuses newer
+# syntax, and CI runs the tests on 3.11.
 python_version = "3.12"
 strict = true
 files = ["packages/idun/src", "packages/idun-numerai/src", "tests", "benchmarks", "examples"]
@@ -213,6 +219,7 @@ markers = [
     "cuda: needs an NVIDIA GPU, its driver and NVRTC; fails (never skips) without them. The Makefile deselects it.",
     "nvrtc: needs NVRTC, the CUDA runtime compiler, and no GPU; fails (never skips) without it. The Makefile deselects it.",
     "tpu: needs a TPU and jax[tpu]; fails (never skips) without them. The Makefile deselects it (make check-tpu runs it).",
+    "jax: needs JAX (its CPU device), which needs Python 3.12; fails (never skips) without it. CI's 3.11 legs deselect it.",
 ]
 
 [tool.coverage.run]

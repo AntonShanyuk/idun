@@ -22,19 +22,19 @@ jobs:
       - run: uv run --frozen clang-format --dry-run --Werror $(find packages/idun/native packages/idun/src/idun \( -name '*.mm' -o -name '*.h' -o -name '*.metal' -o -name '*.cu' \) -type f)
 
   # The CPU backends on Linux, x86-64 and arm64, on every supported Python; the tests that need a GPU or NVIDIA's
-  # compiler are deselected by marker.
+  # compiler are deselected by marker, and on Python 3.11 the ones that need JAX (it needs 3.12).
   cpu:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
-        python: ["3.12", "3.13", "3.14"]
+        python: ["3.11", "3.12", "3.13", "3.14"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.3.3
       - run: uv sync --frozen --python ${{ matrix.python }}
-      - run: uv run --frozen pytest -m "not metal and not cuda and not nvrtc and not tpu"
+      - run: uv run --frozen pytest -m "not metal and not cuda and not nvrtc and not tpu${{ matrix.python == '3.11' && ' and not jax' || '' }}"
 
   # A report only: Linux does not reach the Metal code, so the 90 % floor is enforced by `make coverage` on a Mac.
   coverage:

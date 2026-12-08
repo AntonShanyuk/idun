@@ -15,14 +15,15 @@ validation set's scores).
 import functools
 import threading
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
 import numba
 
 _PARALLEL = threading.Lock()  # held while a parallel function runs
+F = TypeVar("F", bound=Callable[..., Any])
 
 
-def njit[F: Callable[..., Any]](*, parallel: bool = False) -> Callable[[F], F]:
+def njit(*, parallel: bool = False) -> Callable[[F], F]:
     """Return numba's ``njit`` decorator with idun's fixed options.
 
     Parameters

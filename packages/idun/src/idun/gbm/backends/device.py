@@ -21,7 +21,7 @@ from numpy.typing import NDArray
 
 from idun.device import Buffer, Device, Signature
 from idun.gbm.backends.base import LeafSplit, LevelSplits
-from idun.gbm.features import OBFUSCATED, OBFUSCATED_BINS, BinnedData, FeatureLayout
+from idun.gbm.features import CODE_WIDTHS, OBFUSCATED, OBFUSCATED_BINS, BinnedData, FeatureLayout
 from idun.gbm.tree import NodeForest, Trees, fields_of
 
 THREADS = 256
@@ -183,29 +183,62 @@ def _groups(n: int, width: int = THREADS) -> tuple[int, int, int]:
     return (max(-(-n // width), 1), 1, 1)
 
 
-TABLE: dict[str, Signature] = {
-    "rng_uniform_bits": Signature(1, (0,), RngParams),
-    "fma_probe": Signature(4, (3,), CountParams),
-    "compute_gradients": Signature(4, (2, 3), ModelParams),
-    "quantize_gradients": Signature(4, (2,), QuantizeParams),
-    "max_residuals": Signature(3, (2,), ModelParams),
-    "quantize_residuals": Signature(5, (3,), QuantizeParams),
-    "build_histograms": Signature(12, (11,), HistogramParams),
-    "build_histograms_shared": Signature(13, (12,), SharedHistogramParams),
-    "histograms_obfuscated": Signature(11, (10,), ObfuscatedParams),
-    "histograms_obfuscated_one": Signature(8, (7,), SingleObfuscatedParams),
-    "partition_rows": Signature(11, (10,), PartitionParams),
-    "partition_own": Signature(12, (11,), PartitionParams),
-    "split_leaf": Signature(12, (11,), LeafSplitParams),
-    "leaf_partials": Signature(6, (4, 5), LeafParams),
-    "update_predictions": Signature(3, (0,), UpdateParams),
-    "predict_trees": Signature(12, (11,), PredictParams),
-    "predict_nodes": Signature(14, (13,), NodePredictParams),
-    "build_histograms_multi": Signature(11, (10,), MultiParams),
-    "row_slots": Signature(4, (3,), CountParams),
-    "histograms_multi": Signature(6, (5,), MultiParams),
-}
-"""Every kernel of idun_gbm: its buffers in binding order, the indices of the ones it writes, its parameters."""
+CODE_KERNELS = ("histograms_obfuscated", "histograms_obfuscated_one", "histograms_multi")
+
+
+def _with_code_widths(table: dict[str, Signature]) -> dict[str, Signature]:
+    """Return ``table`` with each kernel of codes followed by its wider instantiations (`code_kernel`), in order."""
+    out: dict[str, Signature] = {}
+    for name, signature in table.items():
+        out[name] = signature
+        if name in CODE_KERNELS:
+            out.update({f"{name}_{width}": signature for width in CODE_WIDTHS[1:]})
+    return out
+
+
+TABLE: dict[str, Signature] = _with_code_widths(
+    {
+        "rng_uniform_bits": Signature(1, (0,), RngParams),
+        "fma_probe": Signature(4, (3,), CountParams),
+        "compute_gradients": Signature(4, (2, 3), ModelParams),
+        "quantize_gradients": Signature(4, (2,), QuantizeParams),
+        "max_residuals": Signature(3, (2,), ModelParams),
+        "quantize_residuals": Signature(5, (3,), QuantizeParams),
+        "build_histograms": Signature(12, (11,), HistogramParams),
+        "build_histograms_shared": Signature(13, (12,), SharedHistogramParams),
+        "histograms_obfuscated": Signature(11, (10,), ObfuscatedParams),
+        "histograms_obfuscated_one": Signature(8, (7,), SingleObfuscatedParams),
+        "partition_rows": Signature(11, (10,), PartitionParams),
+        "partition_own": Signature(12, (11,), PartitionParams),
+        "split_leaf": Signature(12, (11,), LeafSplitParams),
+        "leaf_partials": Signature(6, (4, 5), LeafParams),
+        "update_predictions": Signature(3, (0,), UpdateParams),
+        "predict_trees": Signature(12, (11,), PredictParams),
+        "predict_nodes": Signature(14, (13,), NodePredictParams),
+        "build_histograms_multi": Signature(11, (10,), MultiParams),
+        "row_slots": Signature(4, (3,), CountParams),
+        "histograms_multi": Signature(6, (5,), MultiParams),
+    }
+)
+"""Every kernel of idun_gbm: its buffers in binding order, the indices of the ones it writes, its parameters. The
+kernels of codes come in one instantiation per code width (`idun.gbm.features.CODE_WIDTHS`, `code_kernel`)."""
+
+
+def code_kernel(name: str, width: int) -> str:
+    """Return the name of kernel ``name``'s instantiation for codes of ``width`` cells (the plain name for five)."""
+    if name not in CODE_KERNELS or width not in CODE_WIDTHS:
+        raise ValueError(f"no kernel {name!r} for codes of {width} cells")
+    return name if width == OBFUSCATED_BINS else f"{name}_{width}"
+
+
+def code_pairs(cap: int, width: int) -> int:
+    """Return how many (model, slot) pairs of ``width``-cell codes fit the threadgroup counters of ``cap`` 5-cell ones.
+
+    Chunks of wider codes hold fewer pairs, so a SIMD group's counters stay within the five-cell budget; the sums do
+    not depend on the chunks.
+    """
+    return max(cap * OBFUSCATED_BINS // max(width, OBFUSCATED_BINS), 1)
+
 
 BLOCK = (THREADS, 1, 1)  # threads per group of the per-row kernels
 LANE_BLOCK = (LANES, 1, 1)  # of the lane kernels (one SIMD group or warp per group)
@@ -412,9 +445,11 @@ class DeviceMany:
             device.flush()
             self._hist = device.alloc(size)
         popcount = bool(n_slots.max(initial=0) <= POPCOUNT_MAX_SLOTS)
+        code_width = self._layout.code_width
         # Sharing a chunk across models pays on the bitmask path (the code masks are computed once for all of them);
         # on the per-row path it only adds work (measured), so there each model runs its own one-entry chunks.
-        entries, starts = chunks(n_slots, POPCOUNT_PAIRS if popcount else ROW_PAIRS, share=popcount)
+        cap = code_pairs(POPCOUNT_PAIRS if popcount else ROW_PAIRS, code_width)
+        entries, starts = chunks(n_slots, cap, share=popcount)
         if entries and (self._entries is None or self._entries.nbytes < 16 * len(entries)):
             device.flush()
             self._entries = device.alloc(16 * max(len(entries), 64))
@@ -441,26 +476,46 @@ class DeviceMany:
             device.encode("build_histograms", buffers, params, self._grid(), BLOCK)
         if packed_features.size and total and k == 1:
             self._single_obfuscated(packed_features.size, cells, int(n_slots[0]), self._hist, q, popcount=popcount)
-        elif packed_features.size and entries and self._entries is not None:
-            device.write(self._entries, np.uint32, (len(entries), 4))[:] = entries  # one `Entry` per row
-            device.write(self._chunk_start, np.uint32, (len(starts),))[:] = starts
-            pairs = max(entries[stop - 1][3] + entries[stop - 1][2] - entries[stop - 1][1] for stop in starts[1:])
-            per_pair = OBFUSCATED_BINS * (2 if popcount else 1)
-            rows = min(OBFUSCATED_ROWS_PER_GROUP, 32767 // max(self._half_bins, 1)) // 32 * 32
-            lane_params = ObfuscatedParams(
-                self._n, self._lo, packed_features.size, cells, self._packed_stride, rows, width,
-                max(self._half_bins, 1).bit_length(), int(popcount), pairs,
-            )  # fmt: skip
-            groups = (-(-packed_features.size // LANES), max(-(-self._n // rows), 1), len(starts) - 1)
-            buffers = [
-                self._o_columns, self._o_offsets, self._packed, self._bag, self._node, q, self._slots,
-                self._slot_base, self._entries, self._chunk_start, self._hist,
-            ]  # fmt: skip
-            local_bytes = -(-(pairs * per_pair + pairs) * LANES * 4 // 16) * 16
-            device.encode("histograms_obfuscated", buffers, lane_params, groups, LANE_BLOCK, local_bytes)
+        elif packed_features.size and entries:
+            self._many_obfuscated(packed_features.size, cells, width, entries, starts, q, popcount=popcount)
         device.flush()
         hist = device.read(self._hist, np.int32, (total, cells, 2))
         return [hist[base[model] : base[model + 1]].copy() for model in range(k)]
+
+    def _many_obfuscated(
+        self,
+        n_features: int,
+        cells: int,
+        width: int,
+        entries: list[tuple[int, int, int, int]],
+        starts: list[int],
+        q: Buffer,
+        *,
+        popcount: bool,
+    ) -> None:
+        """K models' obfuscated histograms with ``histograms_obfuscated``, one chunk of (model, slot) pairs a group."""
+        device = self._device
+        if self._entries is None or self._hist is None:
+            raise RuntimeError("the entries and the histogram are allocated by histograms()")
+        device.write(self._entries, np.uint32, (len(entries), 4))[:] = entries  # one `Entry` per row
+        device.write(self._chunk_start, np.uint32, (len(starts),))[:] = starts
+        pairs = max(entries[stop - 1][3] + entries[stop - 1][2] - entries[stop - 1][1] for stop in starts[1:])
+        code_width = self._layout.code_width
+        per_pair = code_width * (2 if popcount else 1)
+        rows = min(OBFUSCATED_ROWS_PER_GROUP, 32767 // max(self._half_bins, 1)) // 32 * 32
+        params = ObfuscatedParams(
+            self._n, self._lo, n_features, cells, self._packed_stride, rows, width,
+            max(self._half_bins, 1).bit_length(), int(popcount), pairs,
+        )  # fmt: skip
+        groups = (-(-n_features // LANES), max(-(-self._n // rows), 1), len(starts) - 1)
+        buffers = [
+            self._o_columns, self._o_offsets, self._packed, self._bag, self._node, q, self._slots,
+            self._slot_base, self._entries, self._chunk_start, self._hist,
+        ]  # fmt: skip
+        local_bytes = -(-(pairs * per_pair + pairs) * LANES * 4 // 16) * 16
+        device.encode(
+            code_kernel("histograms_obfuscated", code_width), buffers, params, groups, LANE_BLOCK, local_bytes
+        )
 
     def _shared_histograms(
         self, others: NDArray[np.int32], cells: int, width: int, n_slots: int, hist: Buffer, q: Buffer
@@ -496,7 +551,8 @@ class DeviceMany:
         K = 1 keeps the single-model kernel. The buffers are the K-model ones: with one model the slots, node ids,
         gradients and histogram rows are laid out as that kernel expects.
         """
-        per_chunk = n_slots if popcount else min(SINGLE_SLOTS_PER_CHUNK, n_slots)
+        code_width = self._layout.code_width
+        per_chunk = n_slots if popcount else min(code_pairs(SINGLE_SLOTS_PER_CHUNK, code_width), n_slots)
         bound = OBFUSCATED_ROWS_PER_GROUP if self._rows_per_group is None else self._rows_per_group
         rows = min(bound, 32767 // max(self._half_bins, 1)) // 32 * 32
         params = SingleObfuscatedParams(
@@ -506,8 +562,9 @@ class DeviceMany:
         groups = (-(-n_features // LANES), max(-(-self._n // rows), 1), -(-n_slots // per_chunk))
         buffers = [self._o_columns, self._o_offsets, self._packed, self._bag, self._node, q, self._slots,
                    hist]  # fmt: skip
-        local_bytes = per_chunk * OBFUSCATED_BINS * (2 if popcount else 1) * LANES * 4
-        self._device.encode("histograms_obfuscated_one", buffers, params, groups, LANE_BLOCK, local_bytes)
+        local_bytes = per_chunk * code_width * (2 if popcount else 1) * LANES * 4
+        name = code_kernel("histograms_obfuscated_one", code_width)
+        self._device.encode(name, buffers, params, groups, LANE_BLOCK, local_bytes)
 
     def partition(self, splits: list[LevelSplits]) -> None:
         """Every row of every model to its child."""
@@ -854,7 +911,8 @@ class DeviceMultiTarget:
         device.fill(self._hist, 0, n_slots * cells * (k + 1) * 4)
         target_chunks = -(-k // MULTI_CHUNK_TARGETS)
         per_target_chunk = -(-k // target_chunks)  # balanced chunks
-        per_slot = OBFUSCATED_BINS * -(-(per_target_chunk + 1) // 4) * LANES * 8
+        code_width = self._layout.code_width
+        per_slot = code_width * -(-(per_target_chunk + 1) // 4) * LANES * 8
         per_chunk = max(1, min(n_slots, MULTI_LOCAL_BYTES // per_slot))
         rows = min(16384, 65535 // (2 * max(self._half_bins, 1))) // 32 * 32
         params = MultiParams(
@@ -878,7 +936,8 @@ class DeviceMultiTarget:
             chunks = -(-n_slots // per_chunk) * target_chunks
             groups = (chunks, -(-packed_features.size // LANES), max(-(-self._n // rows), 1))
             buffers = [self._o_columns, self._o_offsets, self._packed, self._row_slot, self._q, self._hist]
-            device.encode("histograms_multi", buffers, lane_params, groups, LANE_BLOCK, per_chunk * per_slot)
+            name = code_kernel("histograms_multi", code_width)
+            device.encode(name, buffers, lane_params, groups, LANE_BLOCK, per_chunk * per_slot)
         device.flush()
         return device.read(self._hist, np.int32, (n_slots, cells, k + 1)).copy()
 

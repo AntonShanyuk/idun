@@ -58,3 +58,4 @@ Both must pass.
 | `metal` | needs the Apple GPU (fails without it) |
 | `cuda` | needs an NVIDIA GPU, its driver and NVRTC (deselected by name in `make test`; `make check-cuda`) |
 | `nvrtc` | needs NVRTC alone, no GPU (deselected by name in `make test`; `make cuda-compile`) |
+| `jax` | needs JAX on its CPU device, which needs Python 3.12 (CI's 3.11 legs deselect it by name) |

@@ -13,7 +13,7 @@ make setup        # .venv from uv.lock (uv required), and the Metal library on a
 make precommit    # the fast gates: format, lint, types, import contracts, the tests under coverage
 ```
 
-Python 3.12 to 3.14 and [uv](https://docs.astral.sh/uv/). On a Mac, the Metal library builds with the Command Line
+Python 3.11 to 3.14 and [uv](https://docs.astral.sh/uv/). On a Mac, the Metal library builds with the Command Line
 Tools' clang (the kernels compile at run time, so Xcode is not needed). Elsewhere `make setup` builds nothing native and `make test` deselects the Metal tests by
 marker; the coverage floor of `make precommit` counts the Metal code, so on Linux run `make lint` and `make test`
 (CI checks the floor's report there and the floor itself on a Mac). `make help` lists every target.
@@ -62,7 +62,7 @@ seeds are explicit.
 | `metal` | an Apple silicon Mac with macOS 15 or later | fails | `make test`; `-m "not metal"` leaves them out explicitly |
 | `cuda` | Linux, an NVIDIA GPU (compute capability 7.5 or newer), its driver and NVRTC | deselected by name in `make test` | `make check-cuda` |
 | `nvrtc` | NVRTC alone, no GPU | deselected by name in `make test` | `make cuda-compile`, or `uv sync --group nvrtc` and `pytest -m nvrtc` on Linux |
-| none | the CPU | | everywhere, in CI on Linux x86-64 and arm64, Python 3.12 to 3.14 |
+| none | the CPU | | everywhere, in CI on Linux x86-64 and arm64, Python 3.11 to 3.14 (on 3.11 without the tests marked `jax`) |
 
 - **Every Metal and CUDA kernel is named in a test**, with a parity test against the CPU (idun_gbm) or the reference
   (the networks). Kernel code cannot be covered by coverage.py, so this is how it is held.

@@ -3,7 +3,7 @@ name = "idun"
 version = "2.1.0"
 description = "Tabular learners for the GPU (Metal on Apple silicon, CUDA on NVIDIA) and the networks on Google's TPU: idun_gbm, idun_tabm and idun_realmlp, with CPU reference backends."
 readme = "README.md"
-requires-python = ">=3.12,<3.15"
+requires-python = ">=3.11,<3.15"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Anton Shaniuk" }]
@@ -15,6 +15,7 @@ classifiers = [
     "Operating System :: MacOS",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
@@ -24,14 +25,15 @@ classifiers = [
 # (tests/unit/test_dependencies.py). numba generates the CPU backends' code, so its range widens only with a CI leg that
 # checks the bits.
 dependencies = [
-    "numpy>=2.5,<3",
+    "numpy>=2.4,<3",
     "numba>=0.68,<0.69",
 ]
 
 # backend="tpu" runs through JAX (XLA) on Google's TPUs; nothing else imports it. JAX's own TPU runtime (libtpu) comes
-# with the extra. The range widens only with a check of the bits on a TPU.
+# with the extra. The range widens only with a check of the bits on a TPU. JAX 0.12 needs Python 3.12: on 3.11 the
+# extra brings nothing and backend="tpu" raises BackendUnavailableError naming the Python it needs.
 [project.optional-dependencies]
-tpu = ["jax[tpu]>=0.12.1,<0.13"]
+tpu = ["jax[tpu]>=0.12.1,<0.13; python_version >= '3.12'"]
 
 [project.urls]
 Homepage = "https://github.com/AntonShanyuk/idun"

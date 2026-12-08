@@ -23,6 +23,7 @@ from idun.nn import inputs
 from idun.nn.inputs import Data
 
 CODE_VALUES = 16  # a 4-bit code's values: the table holds one input value for each
+ENCODE_ROWS = 65536  # rows encoded at a time: an encoding's temporaries (float64 ones too) stay chunk-sized
 
 # A network's encoding of raw inputs: ``encode(values, first)`` maps the float32 raw inputs ``values`` of the
 # columns ``first .. first + values.shape[1]`` (named factors with NaN as 0, codes as their values 0..4, the
@@ -61,8 +62,22 @@ class HostInputs:
         return {name: array for name, array in named.items() if array is not None}
 
 
+def encode_rows(rows: Callable[[int, int], NDArray[np.float32]], n_rows: int, encode: Encoding) -> NDArray[np.float32]:
+    """Return ``encode`` of the raw inputs ``rows(lo, hi)`` of rows ``[0, n_rows)``, `ENCODE_ROWS` rows at a time.
+
+    One float32 array is filled chunk by chunk: an encoding maps each input alone, so the result is the one-pass
+    encoding's bits, and its temporaries (float64 copies of its input, for RealMLP's) are a chunk's, never the whole
+    matrix's.
+    """
+    out = np.empty((n_rows, rows(0, 0).shape[1]), np.float32)
+    for lo in range(0, n_rows, ENCODE_ROWS):
+        hi = min(lo + ENCODE_ROWS, n_rows)
+        out[lo:hi] = encode(rows(lo, hi), 0)
+    return out
+
+
 def host_inputs(data: Data, encode: Encoding, codes: NDArray[np.uint8] | None = None) -> HostInputs:
-    """Return ``data``'s rows as the arrays `gather` reads, encoded by ``encode``.
+    """Return ``data``'s rows as the arrays `gather` reads, encoded by ``encode`` (rows in chunks, `encode_rows`).
 
     ``codes``: ``data``'s codes row-major (`inputs.codes_row_major`, rows of at least ``⌈n_obf / 2⌉`` bytes), when
     the caller has them (several networks on one copy); else they are made here. A `MatrixData` takes none.
@@ -70,7 +85,7 @@ def host_inputs(data: Data, encode: Encoding, codes: NDArray[np.uint8] | None = 
     if not isinstance(data, PackedDataset):
         if codes is not None:
             raise ValueError("a MatrixData has no codes")
-        return HostInputs(np.ascontiguousarray(encode(np.asarray(data.x, np.float32), 0), np.float32))
+        return HostInputs(encode_rows(lambda lo, hi: np.asarray(data.x[lo:hi], np.float32), data.n_rows, encode))
     n_named, n_obf, n_countries = len(data.named_features), len(data.obfuscated_features), len(data.countries)
     ld = (n_obf + 1) // 2
     if codes is None:
@@ -79,8 +94,9 @@ def host_inputs(data: Data, encode: Encoding, codes: NDArray[np.uint8] | None = 
     elif codes.ndim != 2 or codes.shape[0] != data.n_rows or codes.shape[1] < ld or codes.dtype != np.uint8:
         raise ValueError(f"codes must be {data.n_rows} rows of at least {ld} uint8 (inputs.codes_row_major), got a "
                          f"{codes.dtype} array of shape {codes.shape}")  # fmt: skip
-    named = np.nan_to_num(np.asarray(data.named_values, np.float32).T, nan=0.0)
-    dense = np.ascontiguousarray(encode(named, 0), np.float32)
+    values = data.named_values
+    dense = encode_rows(lambda lo, hi: np.nan_to_num(np.asarray(values[:, lo:hi], np.float32).T, nan=0.0), data.n_rows,
+                        encode)  # fmt: skip
     raw_codes = np.repeat(np.arange(CODE_VALUES, dtype=np.float32)[:, None], n_obf, axis=1)
     code_values = np.ascontiguousarray(encode(raw_codes, n_named).T, np.float32)
     flags = np.repeat(np.array([[0.0], [1.0]], np.float32), n_countries, axis=1)
@@ -142,4 +158,14 @@ def gather(xp: Any, arrays: dict[str, Any], rows: Any) -> Any:
     return xp.concatenate(parts, axis=1)
 
 
-__all__ = ["CODE_VALUES", "Encoding", "HostInputs", "gather", "host_inputs", "row_weights", "runs"]
+__all__ = [
+    "CODE_VALUES",
+    "ENCODE_ROWS",
+    "Encoding",
+    "HostInputs",
+    "encode_rows",
+    "gather",
+    "host_inputs",
+    "row_weights",
+    "runs",
+]

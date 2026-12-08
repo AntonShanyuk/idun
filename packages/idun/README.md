@@ -27,7 +27,7 @@ pip install "idun[tpu]"     # Linux with a Google TPU, for the networks' backend
 pip install idun-numerai    # the Numerai port
 ```
 
-Python 3.12–3.14; the only dependencies are NumPy and numba. Metal needs an Apple silicon Mac (M1 or newer) with
+Python 3.11–3.14 (the TPU backend 3.12 or newer); the only dependencies are NumPy and numba. Metal needs an Apple silicon Mac (M1 or newer) with
 macOS 15 or later. CUDA (`backend="cuda"`) needs Linux, an NVIDIA GPU of compute capability 7.5 or newer (a T4 and
 later) with its driver, and NVRTC (the CUDA toolkit's, or the `nvidia-cuda-nvrtc` wheel of the driver's CUDA
 version): the kernels are compiled when a backend is made, so the pure wheel carries the CUDA backend. Its tests

@@ -26,6 +26,7 @@ class TinyData:
     country: NDArray[np.uint8]  # the first categorical column's codes (zeros without one)
     target: NDArray[np.float32]
     codes: NDArray[np.uint8]  # unpacked obfuscated codes (n_obfuscated, n_rows), for oracles
+    code_levels: int = 5
 
 
 def make_tiny(
@@ -38,20 +39,22 @@ def make_tiny(
     named_bins: int = 7,
     missing: float = 0.1,
     seed: int = 0,
+    code_levels: int = 5,
 ) -> TinyData:
     """A random panel whose target depends on a few features, so trees have something to find.
 
     The country is the first categorical column (``n_countries`` 0 leaves it out); ``more_categorical`` adds columns
-    with those level counts, drawn after every other array, so the panels without them keep their values.
+    with those level counts, drawn after every other array, so the panels without them keep their values. Codes take
+    ``code_levels`` levels.
     """
     rng = np.random.default_rng(seed)
     named = rng.integers(0, named_bins, size=(n_named, n_rows)).astype(np.uint8)
     named[rng.random((n_named, n_rows)) < missing] = 255
-    codes = rng.integers(0, 5, size=(n_obfuscated, n_rows)).astype(np.uint8)
+    codes = rng.integers(0, code_levels, size=(n_obfuscated, n_rows)).astype(np.uint8)
     country = rng.integers(0, max(n_countries, 1), size=n_rows).astype(np.uint8)
     first = named[0] if n_named else np.zeros(n_rows, np.uint8)
     signal = (
-        (codes[0].astype(np.float64) / 4 if n_obfuscated else 0.0)
+        (codes[0].astype(np.float64) / (code_levels - 1) if n_obfuscated else 0.0)
         + 0.3 * (country % 2)
         + np.where(first == 255, 0.2, first / named_bins)
     )
@@ -80,4 +83,5 @@ def make_tiny(
         country=country if n_countries else np.zeros(n_rows, np.uint8),
         target=target,
         codes=codes,
+        code_levels=code_levels,
     )

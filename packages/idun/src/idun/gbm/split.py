@@ -24,7 +24,6 @@ from idun.gbm.features import (
     NAMED,
     NAMED_HIST_BINS,
     OBFUSCATED,
-    OBFUSCATED_BINS,
     FeatureLayout,
 )
 from idun.gbm.params import Params
@@ -391,7 +390,7 @@ def best_splits(
             best[node] = split
 
     at = 0
-    for kind, width, missing in ((NAMED, NAMED_HIST_BINS, True), (OBFUSCATED, OBFUSCATED_BINS, False)):
+    for kind, width, missing in ((NAMED, NAMED_HIST_BINS, True), (OBFUSCATED, layout.code_width, False)):
         block = features[kinds == kind]
         if not block.size:
             continue
@@ -573,7 +572,7 @@ def best_splits_multi(
             best[node] = split
 
     at = 0
-    for kind, width, missing in ((NAMED, NAMED_HIST_BINS, True), (OBFUSCATED, OBFUSCATED_BINS, False)):
+    for kind, width, missing in ((NAMED, NAMED_HIST_BINS, True), (OBFUSCATED, layout.code_width, False)):
         block = features[kinds == kind]
         if not block.size:
             continue

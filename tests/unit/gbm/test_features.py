@@ -1,11 +1,23 @@
 import dataclasses
+import types
+from typing import Any
 
 import numpy as np
 import pytest
 
 from idun import gbm
 from idun.data.layout import unpack_nibbles
-from idun.gbm.features import CATEGORICAL, NAMED, OBFUSCATED, BinnedRows, FeatureLayout, take_rows
+from idun.gbm.features import (
+    CATEGORICAL,
+    CODE_WIDTHS,
+    NAMED,
+    OBFUSCATED,
+    BinnedRows,
+    FeatureLayout,
+    code_levels,
+    code_width,
+    take_rows,
+)
 from tests.unit.gbm.tiny import make_tiny
 
 
@@ -102,3 +114,34 @@ def test_a_fit_on_the_first_rows_taken_is_the_fit_on_that_slice() -> None:
 def test_take_rows_refuses_rows_it_cannot_take(rows: np.ndarray, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         take_rows(make_tiny(), rows)
+
+
+@pytest.mark.parametrize(("levels", "width"), [(2, 5), (5, 5), (6, 8), (7, 8), (8, 8), (9, 16), (16, 16)])
+def test_codes_take_the_narrowest_kernel_width_that_holds_their_levels(levels: int, width: int) -> None:
+    assert code_width(levels) == width
+    data = make_tiny(40, code_levels=levels)
+    layout = FeatureLayout.of(data)
+    assert layout.code_levels == levels
+    assert layout.code_width == width
+    assert set(layout.hist_bins[layout.kind == OBFUSCATED]) == {width}
+    assert set(layout.real_bins[layout.kind == OBFUSCATED]) == {levels}
+    assert width in CODE_WIDTHS
+
+
+def test_binned_data_without_code_levels_has_five_and_bad_ones_raise() -> None:
+    data = make_tiny(40, code_levels=9)
+    fields = [f.name for f in dataclasses.fields(BinnedRows) if f.name != "code_levels"]
+    plain = types.SimpleNamespace(**{name: getattr(data, name) for name in fields})  # binned data that does not say
+    assert code_levels(plain) == 5
+    assert FeatureLayout.of(plain).code_levels == 5
+    bad_levels: tuple[Any, ...] = (1, 17, 7.0, True, "7")
+    for bad in bad_levels:
+        with pytest.raises(ValueError, match=r"code_levels must be an int in 2\.\.16"):
+            FeatureLayout.of(dataclasses.replace(data, code_levels=bad))
+
+
+def test_take_rows_keeps_the_code_levels() -> None:
+    data = make_tiny(60, code_levels=11)
+    taken = take_rows(data, np.array([3, 1, 4, 1, 5]))
+    assert taken.code_levels == 11
+    np.testing.assert_array_equal(unpack_nibbles(taken.obfuscated, 0, 5), data.codes[:, [3, 1, 4, 1, 5]])

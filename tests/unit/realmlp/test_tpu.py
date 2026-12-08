@@ -21,7 +21,10 @@ OWN = dataclasses.replace(SMALL, own_last_block=True)
 N_INPUTS, BATCH = 9, 20
 
 
-@pytest.fixture(params=[pytest.param("cpu", id="jax-cpu"), pytest.param("tpu", marks=pytest.mark.tpu)], autouse=True)
+@pytest.fixture(
+    params=[pytest.param("cpu", id="jax-cpu", marks=pytest.mark.jax), pytest.param("tpu", marks=pytest.mark.tpu)],
+    autouse=True,
+)
 def platform(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setenv(runtime.PLATFORM_ENV, str(request.param))
     monkeypatch.delenv(runtime.DEVICE_ENV, raising=False)

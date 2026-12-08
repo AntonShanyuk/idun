@@ -98,7 +98,8 @@ object is made, and a bad one raises `ValueError` naming it.
 | `workers` | `None` | how many of a bag's fits run side by side on a GPU backend; `None` picks for the device (one per GPU on CUDA) |
 | `backend` | `"metal"` | `"metal"`, `"cuda"` or `"cpu"` |
 | `categorical` | `()` | the categorical columns, by name or position; text and integer levels, at most 64 per column |
-| `codes` | `()` | columns of small integers 0 to 4 with no missing value, stored as 4-bit codes: half the memory and faster histograms |
+| `codes` | `()` | columns of small integers 0 to `code_levels` − 1 with no missing value, stored as 4-bit codes: half the memory and faster histograms |
+| `code_levels` | `5` | the levels of the `codes` columns, 2 to 16 |
 | `max_bin` | `255` | the most bins of a numeric column, 2 to 255 |
 | `subsample_for_bin` | `200000` | the rows the bin edges are computed from (a seeded sample) |
 | `eval_metric` | `None` | the validation metric of `fit(..., eval_set=...)`: `"l2"`, `"rmse"` or `"l1"` for the regressor, `"binary_logloss"` or `"auc"` for the classifier; `None` takes the first of each |

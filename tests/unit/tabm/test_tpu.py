@@ -23,7 +23,10 @@ DEFAULT_PRECISION = tpu_module.PRECISION  # the module's own, before a test pins
 TPU_HEADS_AND_BINS = 1e-4  # a TPU's predictions of several heads and of HL-Gauss (docs/architecture/networks.md)
 
 
-@pytest.fixture(params=[pytest.param("cpu", id="jax-cpu"), pytest.param("tpu", marks=pytest.mark.tpu)], autouse=True)
+@pytest.fixture(
+    params=[pytest.param("cpu", id="jax-cpu", marks=pytest.mark.jax), pytest.param("tpu", marks=pytest.mark.tpu)],
+    autouse=True,
+)
 def platform(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
     """JAX's CPU device or a TPU; the products at highest, where the float64 reference's tolerances are stated."""
     monkeypatch.setenv(runtime.PLATFORM_ENV, str(request.param))

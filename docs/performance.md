@@ -20,8 +20,10 @@ How to get the most out of Metal, CUDA and the TPU. Every item is something that
 
 ## Data
 
-- **Integer columns of 0 to 4 as `codes`.** Stored as 4-bit codes, two rows a byte: half a numeric column's memory
-  and the fastest histogram path. A table of mostly such columns is idun_gbm's best case
+- **Integer columns of up to 16 levels as `codes`.** Stored as 4-bit codes, two rows a byte: half a numeric column's
+  memory and the fastest histogram path. Name them with `codes=[...]` and give their level count with `code_levels`
+  (5 by default): septiles take `code_levels=7`. On Metal especially, a numeric column of few distinct values is far
+  slower than the same column as codes. A table of mostly such columns is idun_gbm's best case
   ([Data](data.md#idundataset-a-table-binned-for-idun_gbm)).
 - **Bin once, reuse.** An `idun.Dataset` is binned once; pass it to several fits and predictions instead of a raw
   table each time.

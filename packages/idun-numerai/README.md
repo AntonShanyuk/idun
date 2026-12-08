@@ -6,7 +6,7 @@ configuration: every learner's parameters are idun's
 ([the learners' parameters](https://github.com/AntonShanyuk/idun/tree/main/docs/learners)).
 
 ```bash
-pip install idun-numerai    # Python 3.12–3.14; idun's Metal backend needs Apple silicon with macOS 15 or later
+pip install idun-numerai    # Python 3.11–3.14; idun's Metal backend needs Apple silicon with macOS 15 or later
 ```
 
 ## Train and score
