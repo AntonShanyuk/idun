@@ -1003,7 +1003,7 @@ wheels = [
 
 [[package]]
 name = "idun"
-version = "2.1.0"
+version = "2.2.0"
 source = { editable = "packages/idun" }
 dependencies = [
     { name = "numba" },
@@ -1026,7 +1026,7 @@ provides-extras = ["tpu"]
 
 [[package]]
 name = "idun-numerai"
-version = "2.1.0"
+version = "2.2.0"
 source = { editable = "packages/idun-numerai" }
 dependencies = [
     { name = "cloudpickle" },

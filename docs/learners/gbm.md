@@ -50,7 +50,7 @@ leaf indices come from `Booster.predict_contributions` and `Booster.predict_leav
 | backend | where | notes |
 |---|---|---|
 | `"metal"` | Apple silicon, macOS 15 or later (the arm64 wheel) | the estimators' default |
-| `"cuda"` | NVIDIA GPUs with a CUDA 12 or 13 driver and `nvidia-cuda-nvrtc` | one fit per GPU in a seed bag |
+| `"cuda"` | NVIDIA GPUs with NVRTC 11.8, 12 or 13 (`nvidia-cuda-nvrtc`) and a driver of that CUDA or newer | one fit per GPU in a seed bag |
 | `"cpu"` | anywhere | numba; the reference the GPU backends are tested against |
 
 Every parameter below works on every backend, and the three give the same trees.

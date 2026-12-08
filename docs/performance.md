@@ -22,8 +22,9 @@ How to get the most out of Metal, CUDA and the TPU. Every item is something that
 
 - **Integer columns of up to 16 levels as `codes`.** Stored as 4-bit codes, two rows a byte: half a numeric column's
   memory and the fastest histogram path. Name them with `codes=[...]` and give their level count with `code_levels`
-  (5 by default): septiles take `code_levels=7`. On Metal especially, a numeric column of few distinct values is far
-  slower than the same column as codes. A table of mostly such columns is idun_gbm's best case
+  (5 by default): septiles take `code_levels=7`. A 5-class fit (second-order splits, depth 5) on 950,000 rows of 1,150
+  seven-level columns took 51 ms a tree on a Tesla T4 as codes against 93 ms as numeric columns, and on an Apple M1
+  129 ms against 140 ms; the trees were the same. A table of mostly such columns is idun_gbm's best case
   ([Data](data.md#idundataset-a-table-binned-for-idun_gbm)).
 - **Bin once, reuse.** An `idun.Dataset` is binned once; pass it to several fits and predictions instead of a raw
   table each time.
@@ -70,12 +71,13 @@ How to get the most out of Metal, CUDA and the TPU. Every item is something that
 - **Two GPUs.** idun_gbm's seed bags use every GPU the driver lists (`workers=None`). The networks train one network a
   process: for a seed bag on two GPUs, run two processes, one with `IDUN_CUDA_DEVICE=0` and one with
   `IDUN_CUDA_DEVICE=1`, and average their predictions (no speed is recorded for it yet).
-- **Compilation is cheap.** NVRTC builds the kernels for the device when a backend is made, about 0.2 s on a T4,
-  a small part of a fit.
+- **Compilation is cheap with NVRTC 13.** NVRTC builds the kernels for the device when a backend is made, about 0.2 s
+  on a T4, a small part of a fit. NVRTC 11.8 takes about ten times longer (10 to 15 s a backend on a T4's host): with
+  it, prefer fewer, longer fits in one process to many short ones.
 - **Containers: numba's threads.** In a container with a CPU quota, numba once started one thread per host CPU (96 on
   a 7.65-CPU quota) and a CPU test took 40.6 s instead of 1.9 s. idun sizes numba's threads to the quota when it is
   imported, unless `NUMBA_NUM_THREADS` is set; set it yourself if numba is imported before idun.
-- **Drivers.** idun loads binaries built for the device, so any driver of NVRTC's CUDA major version runs them
+- **Drivers.** idun loads binaries built for the device, so any driver of NVRTC's CUDA major version or newer runs them
   ([Getting started](getting-started.md#cuda)).
 
 ## TPU

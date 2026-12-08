@@ -3,4 +3,4 @@ from idun._version import __version__
 
 
 def test_the_package_reports_the_leaf_version() -> None:
-    assert idun.__version__ == __version__ == "2.1.0"
+    assert idun.__version__ == __version__ == "2.2.0"

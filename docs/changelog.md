@@ -1,13 +1,15 @@
 # Changelog
 
-## 2.2.0 (unreleased)
+## 2.2.0 (2026-12-08)
 
 - **idun_gbm: codes of up to 16 levels.** `Dataset(..., codes=[...], code_levels=7)` and the estimators'
   `code_levels` (5 by default, 2 to 16) take code columns of 0 .. `code_levels` − 1, so septiles, deciles or any small
   integer column up to 16 levels use the 4-bit codes' histograms instead of the numeric path. The GPU kernels of codes
   are compiled for 5, 8 and 16 cells; a code takes the narrowest that holds its levels, and a fit does not depend on
   the width. Five-level codes keep their kernels and their bits; a `Dataset`'s binning id and `spec()` change only
-  when `code_levels` is not 5. `BinnedData` may carry `code_levels` (5 without it).
+  when `code_levels` is not 5. `BinnedData` may carry `code_levels` (5 without it). A 5-class fit on 950,000 rows of
+  1,150 seven-level columns took 51 ms a tree as codes against 93 ms as numeric columns on a Tesla T4, 129 against
+  140 ms on an Apple M1 (where codes wider than five cells skip the bitmask path).
 - **idun_tabm and idun_realmlp on a TPU**: a fit's inputs are encoded on the host in chunks of 65,536 rows
   (`idun.nn.resident.ENCODE_ROWS`) into one float32 array, the same bits; a large matrix no longer takes several
   whole float64 copies of itself per fit, which made a seed bag of one network a chip run out of host memory.
@@ -15,7 +17,9 @@
   newer). `backend="tpu"` needs Python 3.12 (JAX 0.12 does): on 3.11 the `tpu` extra brings nothing and the backend
   raises `BackendUnavailableError` naming the Python it needs.
 - **CUDA 11**: NVRTC 11 (`libnvrtc.so.11.2`, as the `nvidia-cuda-nvrtc-cu11` wheel and the CUDA 11 toolkit install
-  it) is found like 12 and 13.
+  it) is found like 12 and 13. Every CUDA test passes on a T4 with NVRTC 11.8 (`pip install
+  nvidia-cuda-nvrtc-cu11==11.8.89`; under a CUDA 13 driver), but it compiles the kernels about ten times slower than
+  NVRTC 13 (10 to 15 s each time a backend is made).
 - **idun-numerai**: requires idun 2.2.0; Python 3.11 too.
 
 ## 2.1.0 (2026-12-04)

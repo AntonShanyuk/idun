@@ -31,8 +31,9 @@ Python 3.11–3.14 (the TPU backend 3.12 or newer); the only dependencies are Nu
 macOS 15 or later. CUDA (`backend="cuda"`) needs Linux, an NVIDIA GPU of compute capability 7.5 or newer (a T4 and
 later) with its driver, and NVRTC (the CUDA toolkit's, or the `nvidia-cuda-nvrtc` wheel of the driver's CUDA
 version): the kernels are compiled when a backend is made, so the pure wheel carries the CUDA backend. Its tests
-pass on a T4 (Turing) and an RTX A5000 (Ampere) with CUDA 13 drivers, with NVRTC 13 and with NVRTC 12; a CUDA 12
-driver is untested. The TPU backend (`backend="tpu"`, idun_tabm and idun_realmlp) runs through JAX, which the `tpu`
+pass on a T4 (Turing) and an RTX A5000 (Ampere) with CUDA 13 drivers, with NVRTC 13 and with NVRTC 12, and on a T4
+with NVRTC 11.8 (`nvidia-cuda-nvrtc-cu11`, about ten times slower to compile); CUDA 12 and 11 drivers are
+untested. The TPU backend (`backend="tpu"`, idun_tabm and idun_realmlp) runs through JAX, which the `tpu`
 extra installs with Google's TPU runtime; a fit takes one chip, a seed bag one network per chip. On Linux and Intel
 Macs the package installs without the Metal library; a backend that cannot run raises
 `idun.errors.BackendUnavailableError` rather than falling back.

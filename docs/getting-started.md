@@ -26,9 +26,16 @@ pip install idun nvidia-cuda-nvrtc
 
 You need Linux, an NVIDIA GPU of compute capability 7.5 or newer (Turing: a T4 and later) and its driver. NVRTC can be
 the `nvidia-cuda-nvrtc` wheel or the CUDA toolkit's. idun builds a binary for the device itself rather than PTX, so
-the driver only needs the same CUDA major version as NVRTC: Kaggle's CUDA 13.0 driver runs with the newest NVRTC 13.x
-wheel. Tested on a Tesla T4 and an RTX A5000 under CUDA 13 drivers, with NVRTC 13 and 12; a CUDA 12 driver is
-untested. With several GPUs, `IDUN_CUDA_DEVICE=1` puts a process's fits on GPU 1 (idun_gbm's seed bags use every GPU
+the driver needs NVRTC's CUDA major version or a newer one: Kaggle's CUDA 13.0 driver runs with the newest NVRTC 13.x
+wheel, and with NVRTC 11.8. Tested on a Tesla T4 and an RTX A5000 under CUDA 13 drivers, with NVRTC 13 and 12, and
+on a T4 with NVRTC 11.8; CUDA 12 and 11 drivers are untested. For CUDA 11, install NVRTC 11.8 instead:
+
+```bash
+pip install idun nvidia-cuda-nvrtc-cu11==11.8.89
+```
+
+NVRTC 11.8 compiles idun's kernels about ten times slower than NVRTC 13: on a T4's host, making a backend took about
+10 to 15 s instead of about 1 s. With several GPUs, `IDUN_CUDA_DEVICE=1` puts a process's fits on GPU 1 (idun_gbm's seed bags use every GPU
 by themselves).
 
 ### TPU
