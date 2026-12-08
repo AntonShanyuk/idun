@@ -8,6 +8,7 @@ import pytest
 from idun.data.layout import pack_nibbles
 from idun.gbm.backends import CPUBackend, MetalBackend, get_backend, get_many
 from idun.gbm.backends import metal as metal_module
+from idun.gbm.backends.device import DeviceMany
 from idun.gbm.features import FeatureLayout
 from idun.gbm.multi import get_multi
 from tests.unit.gbm.tiny import make_tiny
@@ -24,6 +25,15 @@ def test_the_backends_by_name() -> None:
     assert isinstance(get_backend("metal"), MetalBackend)
     assert isinstance(get_many("metal", 2), metal_module.MetalMany)
     assert isinstance(get_multi("metal"), metal_module.MetalMultiTarget)
+
+
+def test_codes_wider_than_five_cells_never_take_the_bitmask_path_on_metal() -> None:
+    """The per-row path for the 8- and 16-cell kernels (the sums are the same; test_gpu.py compares them)."""
+    assert metal_module.WIDE_POPCOUNT_SLOTS == 0
+    many, one = metal_module.MetalMany(2), MetalBackend()
+    assert many._wide_popcount_slots == one._many._wide_popcount_slots == 0
+    with pytest.raises(ValueError, match="wide_popcount_slots must be 0 or more"):
+        DeviceMany(metal_module._device(profile=False), 1, wide_popcount_slots=-1)
 
 
 def test_memory_mapped_columns_are_wrapped_and_arrays_copied(tmp_path: Path) -> None:

@@ -256,16 +256,27 @@ class DeviceMany:
 
     The backend owns ``device`` and closes it. A subclass names the backend (``name``). A device's own scheduling
     changes the time only, never a sum: ``rows_per_group`` bounds the rows a threadgroup of the single-model obfuscated
-    pass reads (K = 1; `OBFUSCATED_ROWS_PER_GROUP` by default), and ``shared_named`` counts the named and categorical
-    features in threadgroup memory first (``build_histograms_shared``) instead of row by row in the histogram.
+    pass reads (K = 1; `OBFUSCATED_ROWS_PER_GROUP` by default), ``shared_named`` counts the named and categorical
+    features in threadgroup memory first (``build_histograms_shared``) instead of row by row in the histogram, and
+    ``wide_popcount_slots`` is `POPCOUNT_MAX_SLOTS` for codes wider than five cells (0: never the bitmask path; its
+    popcounts grow with the cells, and on Metal the per-row path was faster for them).
     """
 
     name: str
 
     def __init__(
-        self, device: Device, k: int, *, rows_per_group: int | None = None, shared_named: bool = False
+        self,
+        device: Device,
+        k: int,
+        *,
+        rows_per_group: int | None = None,
+        shared_named: bool = False,
+        wide_popcount_slots: int = POPCOUNT_MAX_SLOTS,
     ) -> None:
         self._device = device
+        if wide_popcount_slots < 0:
+            raise ValueError(f"wide_popcount_slots must be 0 or more, got {wide_popcount_slots}")
+        self._wide_popcount_slots = wide_popcount_slots
         if k < 1:
             raise ValueError(f"need at least one model, got {k}")
         if rows_per_group is not None and rows_per_group < 32:
@@ -444,8 +455,9 @@ class DeviceMany:
         if self._hist is None or self._hist.nbytes < size:
             device.flush()
             self._hist = device.alloc(size)
-        popcount = bool(n_slots.max(initial=0) <= POPCOUNT_MAX_SLOTS)
         code_width = self._layout.code_width
+        limit = POPCOUNT_MAX_SLOTS if code_width == OBFUSCATED_BINS else self._wide_popcount_slots
+        popcount = bool(n_slots.max(initial=0) <= limit)
         # Sharing a chunk across models pays on the bitmask path (the code masks are computed once for all of them);
         # on the per-row path it only adds work (measured), so there each model runs its own one-entry chunks.
         cap = code_pairs(POPCOUNT_PAIRS if popcount else ROW_PAIRS, code_width)
@@ -673,8 +685,16 @@ class DeviceBackend:
 
     name: str
 
-    def __init__(self, device: Device, *, rows_per_group: int | None = None, shared_named: bool = False) -> None:
-        self._many = DeviceMany(device, 1, rows_per_group=rows_per_group, shared_named=shared_named)
+    def __init__(
+        self,
+        device: Device,
+        *,
+        rows_per_group: int | None = None,
+        shared_named: bool = False,
+        wide_popcount_slots: int = POPCOUNT_MAX_SLOTS,
+    ) -> None:
+        self._many = DeviceMany(device, 1, rows_per_group=rows_per_group, shared_named=shared_named,
+                                wide_popcount_slots=wide_popcount_slots)  # fmt: skip
         self._device = device
 
     @property

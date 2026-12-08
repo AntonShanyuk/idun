@@ -18,6 +18,9 @@ from idun.gbm.backends.device import TABLE, DeviceBackend, DeviceMany, DeviceMul
 from idun.metal.mirrored import open_device
 
 KERNELS = Path(__file__).resolve().parent.parent / "kernels" / "metal" / "gbm.metal"
+# Codes wider than five cells never take the bitmask path on Metal: on an M1, a 5-class fit of 950,000 rows of
+# seven-level codes took 126.9 ms a tree without it, 162.0 with it (two slots); the sums are the same either way.
+WIDE_POPCOUNT_SLOTS = 0
 
 
 def _device(*, profile: bool) -> Device:
@@ -35,7 +38,7 @@ class MetalMany(DeviceMany):
     def __init__(self, k: int, *, profile: bool = False) -> None:
         if k < 1:
             raise ValueError(f"need at least one model, got {k}")
-        super().__init__(_device(profile=profile), k)
+        super().__init__(_device(profile=profile), k, wide_popcount_slots=WIDE_POPCOUNT_SLOTS)
 
 
 class MetalBackend(DeviceBackend):
@@ -44,7 +47,7 @@ class MetalBackend(DeviceBackend):
     name = "metal"
 
     def __init__(self, *, profile: bool = False) -> None:
-        super().__init__(_device(profile=profile))
+        super().__init__(_device(profile=profile), wide_popcount_slots=WIDE_POPCOUNT_SLOTS)
 
 
 class MetalMultiTarget(DeviceMultiTarget):
