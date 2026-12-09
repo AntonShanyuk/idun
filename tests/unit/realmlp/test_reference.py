@@ -1,5 +1,6 @@
 import dataclasses
 import math
+import tracemalloc
 from typing import Any
 
 import numpy as np
@@ -112,6 +113,60 @@ def test_init_normalises_each_layer_on_the_init_rows() -> None:
     np.testing.assert_allclose((h @ heads.out / math.sqrt(5)).std(axis=0), 1.0)
     with pytest.raises(ValueError, match="n_targets"):
         ref.init(TINY, c, n_targets=0)
+
+
+WIDE = RealMLPParams(blocks=1, hidden=8, frequencies=16, embed=3, embedding_size=4)  # the default embedding
+
+
+def mixed_rows(n: int, numeric: int, categories: tuple[int, ...], seed: int = 3) -> np.ndarray:
+    """Return ``n`` preprocessed rows: ``numeric`` inputs, then a level code of each of ``categories``."""
+    generator = np.random.default_rng(seed)
+    x = generator.normal(size=(n, numeric))
+    codes = np.stack([generator.integers(0, m, n) for m in categories], axis=1) if categories else np.empty((n, 0))
+    return np.concatenate([ref.preprocess(WIDE, ref.fit_preprocess(x), x), codes.astype(np.float64)], axis=1)
+
+
+@pytest.mark.parametrize("categories", [(), (3, 5)])
+@pytest.mark.parametrize("rows_a_block", [1, 7, 1000])
+def test_embed_rows_is_embed_bit_for_bit(monkeypatch: pytest.MonkeyPatch, categories: tuple[int, ...],
+                                         rows_a_block: int) -> None:  # fmt: skip
+    c = mixed_rows(61, 5, categories)  # 61 rows: a last block shorter than the others
+    weights = ref.init(WIDE, c, categories=categories)
+    monkeypatch.setattr(ref, "INIT_ELEMENTS", rows_a_block * weights.w1.size)
+    z = ref.embed_rows(weights, c)
+    assert z.dtype == np.float64
+    np.testing.assert_array_equal(z, ref.embed(weights, c)[0])
+
+
+@pytest.mark.parametrize("categories", [(), (3, 5)])
+def test_init_does_not_depend_on_the_block(monkeypatch: pytest.MonkeyPatch, categories: tuple[int, ...]) -> None:
+    c = mixed_rows(61, 5, categories)
+    monkeypatch.setattr(ref, "INIT_ELEMENTS", 1 << 40)  # one block: every row embedded at once
+    whole = ref.init(WIDE, c, n_targets=2, categories=categories)
+    monkeypatch.setattr(ref, "INIT_ELEMENTS", 7 * 5 * WIDE.frequencies)  # 7 rows a block
+    blocks = ref.init(WIDE, c, n_targets=2, categories=categories)
+    assert all(np.array_equal(a, b) for a, b in zip(whole.arrays(), blocks.arrays(), strict=True))
+
+
+def init_peak(c: np.ndarray) -> int:
+    """Return the peak bytes traced while `ref.init` draws WIDE's weights on ``c``."""
+    tracemalloc.start()
+    try:
+        ref.init(WIDE, c)
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+def test_init_memory_is_the_embedded_rows_and_one_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    n, f = 2000, 200
+    c = mixed_rows(n, f, ())
+    arguments = n * f * WIDE.frequencies * 8  # one (B, F, Q) float64 array: 51 MB
+    z = n * (WIDE.embed + 1) * f * 8  # the embedded rows: 12.8 MB
+    monkeypatch.setattr(ref, "INIT_ELEMENTS", 1 << 16)  # 20 rows a block
+    assert init_peak(c) <= z + arguments // 8
+    monkeypatch.setattr(ref, "INIT_ELEMENTS", 1 << 40)  # every row at once, as before blocks
+    assert init_peak(c) >= 2 * arguments
 
 
 def test_an_own_last_block_starts_as_k_copies_of_the_single_target_networks() -> None:

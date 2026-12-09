@@ -30,6 +30,7 @@ Array = NDArray[np.floating]
 DROPOUT_SALT = 7  # derive_key(seed, DROPOUT_SALT, step, block): the dropout masks' key
 INIT_SALT = 9  # PCG64(SeedSequence([seed, INIT_SALT, part])): embedding, weights, he+5 biases
 CATEGORY_SALT = 15  # PCG64(SeedSequence([seed, CATEGORY_SALT])): the categorical embeddings' tables
+INIT_ELEMENTS = 1 << 24  # the cosine arguments `embed_rows` makes at a time (rows × numeric inputs × frequencies)
 SELU_ALPHA = 1.6732632423543772848170429916717
 SELU_SCALE = 1.0507009873554804934193349852946
 
@@ -160,6 +161,23 @@ def embed(weights: Weights, c: Array) -> tuple[Array, Array]:
     return np.concatenate(parts, axis=1), arg
 
 
+def embed_rows(weights: Weights, c: Array) -> Array:
+    """Return `embed`'s z of every row of ``c``, made a block of rows at a time: the same bits.
+
+    A block holds at most `INIT_ELEMENTS` cosine arguments (at least one row), so the memory beyond z is one block's
+    temporaries rather than two (B, F, Q) arrays; each row's values depend on that row alone.
+    """
+    numeric = weights.w1.shape[0]
+    width = (weights.w2.shape[2] + 1) * numeric + (0 if weights.table is None else weights.table.shape[1]) * (
+        c.shape[1] - numeric
+    )
+    block = max(INIT_ELEMENTS // max(weights.w1.size, 1), 1)
+    z = np.empty((len(c), width))
+    for lo in range(0, len(c), block):
+        z[lo : lo + block] = embed(weights, c[lo : lo + block])[0]
+    return z
+
+
 def selu(v: Array) -> Array:
     """torch.selu."""
     return SELU_SCALE * np.where(v > 0, v, SELU_ALPHA * np.expm1(np.minimum(v, 0.0)))
@@ -209,7 +227,8 @@ def init(params: RealMLPParams, c: Array, n_targets: int = 1, categories: Sequen
     ~ N(0, 1), rescaled so every output column of ``h · W / sqrt(fan_in)`` has unit population std on the init rows;
     each bias "he+5": minus a random convex combination (Exp(1) weights) of that column's values on 5 random init rows.
     The output layer has ``n_classes`` columns (``n_targets`` other than 1: experimental, not covered by the
-    documentation).
+    documentation). The init rows are embedded a block at a time (`embed_rows`): the host memory grows with their
+    (E + 1)·F + D·G embedded float64 values per row, not with 2·F·Q.
     """
     if n_targets < 1:
         raise ValueError(f"n_targets must be an integer of at least 1, got {n_targets!r}")
@@ -231,7 +250,7 @@ def init(params: RealMLPParams, c: Array, n_targets: int = 1, categories: Sequen
     weights = Weights(
         w1, b1, w2, b2, np.ones(width), [], [], [], np.empty(0), np.empty(0), table, tuple(categories) or None
     )
-    h = embed(weights, c)[0]
+    h = embed_rows(weights, c)
     heads = 1 if params.own_last_block else n_targets
     sizes = [*params.widths, params.n_classes * heads]
     for i, size in enumerate(sizes):

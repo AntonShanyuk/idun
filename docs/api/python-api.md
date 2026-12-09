@@ -993,7 +993,8 @@ table after the other arrays). `RealMLPClassifier` and `RealMLPRegressor` take p
 `embedding_size`: a categorical column of at least `max_one_hot_cat_size` levels is embedded instead of one-hot
 (pytabkit counts a missing level, so its 9 one-hot encodes up to 8 levels); the default, -1, one-hot encodes every
 column (pytabkit's RealMLP-TD uses 9). `idun.realmlp.reference` is the float64 oracle: `fit_preprocess`, `preprocess`, `init(params, c,
-n_targets=1, categories=())`, `schedules`, `dropout_masks`, `forward`, `loss_and_logit_grad(params, logits, y)`, `backward`,
+n_targets=1, categories=())` (it embeds the init rows with `embed_rows(weights, c)`: `embed`'s values, a block of at most
+`INIT_ELEMENTS` cosine arguments at a time), `schedules`, `dropout_masks`, `forward`, `loss_and_logit_grad(params, logits, y)`, `backward`,
 `predict(logits, n_targets=None)`, `adam_state`, `adam_step`.
 `idun.realmlp.metal.MetalRealMLP(params, n_inputs, max_batch, n_targets=None, *, profile=False)` runs it on the GPU
 (fp32; `idun.realmlp.device.DeviceRealMLP` on a Metal device, `profile` as for `MetalTabM`;
