@@ -75,7 +75,7 @@ RealMLP-TD classifier.
 | `wd_schedule` | `"flat_cos"` | weight decay over training: `"flat_cos"` (pytabkit's) or `"constant"` |
 | `batch_size` | `256` | rows per step; an epoch's last partial batch is dropped |
 | `epochs` | `256` | passes over the training rows |
-| `init_rows` | `0` | the training rows the preprocessing and the data-dependent initialisation are fitted on; `0` takes pytabkit's own count for the table, `floor(2^28 / (62F + 1))` rows for F inputs (every row of a table with fewer); the initialisation holds their embedded inputs in float64, `(embed + 1) · F` values a row for F numeric inputs (and `embedding_size` a categorical input), on the host |
+| `init_rows` | `0` | the training rows the preprocessing and the data-dependent initialisation are fitted on; `0` takes pytabkit's own count for the table, `floor(2^28 / (62F + 1))` rows for F inputs (every row of a table with fewer); the initialisation holds their embedded inputs in float64, `(embed + 1) · F` values a row for F numeric inputs (and `embedding_size` a categorical input), on the host: 8.4 GiB at its peak for 200,000 rows of 1,150 inputs |
 | `embedding_size` | `8` | the learned values of each embedded categorical column |
 | `seed` | `0` | the initialisation rows, the weights, the epoch order and the dropout masks; a seed bag uses `seed`, `seed + 1`, ... |
 
